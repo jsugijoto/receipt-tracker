@@ -272,7 +272,7 @@ export default function DashboardPage() {
       {/* Top Banner & Quick Action */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Expense Overview</h1>
+          <h1 className="text-2xl font-bold text-slate-900 font-mono tabular-nums">Expense Overview</h1>
           <p className="text-xs text-slate-500 mt-0.5">
             Track and analyze your household receipts with instant AI line-item extraction
           </p>
@@ -386,7 +386,7 @@ export default function DashboardPage() {
           </div>
           <div>
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">This Month</span>
-            <p className="text-2xl font-bold text-slate-900">${stats.thisMonthSpent.toFixed(2)}</p>
+            <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums">${stats.thisMonthSpent.toFixed(2)}</p>
           </div>
         </div>
 
@@ -396,7 +396,7 @@ export default function DashboardPage() {
           </div>
           <div>
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total Receipts</span>
-            <p className="text-2xl font-bold text-slate-900">{stats.count}</p>
+            <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums">{stats.count}</p>
           </div>
         </div>
 
@@ -406,7 +406,7 @@ export default function DashboardPage() {
           </div>
           <div>
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Average Receipt</span>
-            <p className="text-2xl font-bold text-slate-900">${stats.avg.toFixed(2)}</p>
+            <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums">${stats.avg.toFixed(2)}</p>
           </div>
         </div>
       </div>

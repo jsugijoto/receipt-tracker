@@ -398,7 +398,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           {!isEditing ? (
             <div>
-              <h2 className="text-xl font-bold text-slate-900">{receipt.vendor_name}</h2>
+              <h2 className="text-xl font-bold text-slate-900 font-mono tabular-nums">{receipt.vendor_name}</h2>
               <div className="flex items-center gap-3 text-xs text-slate-500 mt-1">
                 <span className="flex items-center gap-1">
                   <Calendar className="w-3.5 h-3.5" />

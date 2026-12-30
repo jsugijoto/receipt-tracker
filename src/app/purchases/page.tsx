@@ -241,7 +241,7 @@ export default function PurchasesPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+          <h1 className="text-2xl font-bold text-slate-900 font-mono tabular-nums flex items-center gap-2">
             <ShoppingBag className="w-6 h-6 text-emerald-600" />
             What I Bought
           </h1>

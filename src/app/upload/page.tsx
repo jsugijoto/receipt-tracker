@@ -381,7 +381,7 @@ export default function UploadPage() {
     <div className="max-w-2xl mx-auto pb-8 sm:pb-16">
       {/* Page Title */}
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900">Snap & Process Receipt</h1>
+        <h1 className="text-2xl font-bold text-slate-900 font-mono tabular-nums">Snap & Process Receipt</h1>
         <p className="text-sm text-slate-500 mt-1">
           Take a photo or upload an image. Gemini Flash will extract the items, vendor, and total instantly.
         </p>

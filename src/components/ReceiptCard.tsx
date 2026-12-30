@@ -37,7 +37,7 @@ export default function ReceiptCard({ receipt, onClick }: Props) {
   return (
     <div
       onClick={onClick}
-      className="group p-4 bg-white rounded-2xl border border-slate-200 hover:border-emerald-300 hover:shadow-md transition cursor-pointer flex items-center justify-between gap-4"
+      className="receipt-card group p-4 bg-white rounded-2xl shadow-sm border border-slate-200 hover:border-emerald-300 hover:shadow-md transition cursor-pointer flex items-center justify-between gap-4"
     >
       <div className="flex items-center gap-3.5 min-w-0">
         <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center text-slate-600 group-hover:bg-emerald-50 group-hover:text-emerald-600 group-hover:border-emerald-200 transition flex-shrink-0">
@@ -48,7 +48,7 @@ export default function ReceiptCard({ receipt, onClick }: Props) {
             {receipt.vendor_name}
           </h4>
           <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
-            <span className="flex items-center gap-1">
+            <span className="flex items-center gap-1 font-mono tabular-nums">
               <Calendar className="w-3 h-3" />
               {formattedDate}
             </span>
@@ -72,7 +72,7 @@ export default function ReceiptCard({ receipt, onClick }: Props) {
 
       <div className="flex items-center gap-2 flex-shrink-0">
         <div className="text-right">
-          <span className="text-base font-bold text-slate-900">${formattedTotal}</span>
+          <span className="text-base font-bold font-mono tabular-nums text-slate-900">${formattedTotal}</span>
         </div>
         <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-600 group-hover:translate-x-0.5 transition" />
       </div>

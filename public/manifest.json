@@ -4,8 +4,8 @@
   "description": "Snap & track personal receipts with AI OCR",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#059669",
+  "background_color": "#faf6ec",
+  "theme_color": "#1d5c3a",
   "icons": [
     {
       "src": "/icon-192.png",

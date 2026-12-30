@@ -539,7 +539,7 @@ export default function AnalyticsPage() {
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 font-mono tabular-nums flex items-center gap-2">
             <BarChart3 className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-600 flex-shrink-0" />
             Financial & Spending Analytics
           </h1>
@@ -963,7 +963,7 @@ export default function AnalyticsPage() {
               Average
             </span>
           </div>
-          <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 mt-1.5 sm:mt-2 truncate">{fmt(stats.avg)}</p>
+          <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 font-mono tabular-nums mt-1.5 sm:mt-2 truncate">{fmt(stats.avg)}</p>
           <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">
             {stats.count > 0 ? `${stats.count} purchases` : 'No purchases'}
           </p>
@@ -978,7 +978,7 @@ export default function AnalyticsPage() {
               {stats.effectiveTaxRate.toFixed(1)}%
             </span>
           </div>
-          <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 mt-1.5 sm:mt-2 truncate">{fmt(stats.totalTax)}</p>
+          <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 font-mono tabular-nums mt-1.5 sm:mt-2 truncate">{fmt(stats.totalTax)}</p>
           <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">Tax liability</p>
         </div>
 
@@ -993,7 +993,7 @@ export default function AnalyticsPage() {
               </span>
             )}
           </div>
-          <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 mt-1.5 sm:mt-2 truncate">
+          <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 font-mono tabular-nums mt-1.5 sm:mt-2 truncate">
             {stats.biggest ? fmt(Number(stats.biggest.total_amount)) : '$0.00'}
           </p>
           <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">

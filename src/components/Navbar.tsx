@@ -36,7 +36,7 @@ export default function Navbar() {
   if (pathname === '/login') return null;
 
   return (
-    <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200">
+    <header className="sticky top-0 z-30 bg-[#faf6ec]/90 backdrop-blur-md border-b border-slate-200">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
         {/* Brand */}
         <Link href="/" className="flex items-center gap-2.5 font-bold text-lg text-slate-900 hover:opacity-90">
@@ -86,7 +86,7 @@ export default function Navbar() {
 
           <Link
             href="/upload"
-            className="flex items-center gap-1.5 px-3.5 py-2.5 min-h-11 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition"
+            className="flex items-center gap-1.5 px-5 py-3 min-h-11 rounded-full text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md transition"
           >
             <Camera className="w-4 h-4" />
             <span>Snap Receipt</span>
@@ -122,7 +122,7 @@ export default function Navbar() {
       </div>
 
       {/* Mobile bottom tab bar */}
-      <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe">
+      <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-[#faf6ec]/95 backdrop-blur-md border-t border-slate-200 pb-safe">
         <div className="grid grid-cols-4">
           {[
             { href: '/', label: 'Home', Icon: LayoutDashboard },
@@ -141,7 +141,13 @@ export default function Navbar() {
                   : 'text-slate-500 active:text-slate-900'
               }`}
             >
-              <Icon className={`w-5 h-5 ${href === '/upload' ? 'text-emerald-600' : ''}`} />
+              {href === '/upload' ? (
+                <span className="flex items-center justify-center w-12 h-12 -mt-6 rounded-full bg-emerald-600 text-white shadow-lg ring-4 ring-[#faf6ec]">
+                  <Icon className="w-6 h-6" />
+                </span>
+              ) : (
+                <Icon className="w-5 h-5" />
+              )}
               <span>{label}</span>
             </Link>
           ))}
