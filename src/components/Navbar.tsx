@@ -36,6 +36,7 @@ export default function Navbar() {
   if (pathname === '/login') return null;
 
   return (
+    <>
     <header className="sticky top-0 z-30 bg-[#faf6ec]/90 backdrop-blur-md border-b border-slate-200">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
         {/* Brand */}
@@ -120,10 +121,15 @@ export default function Navbar() {
           </button>
         )}
       </div>
+    </header>
 
-      {/* Mobile bottom tab bar */}
-      <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-[#faf6ec]/95 backdrop-blur-md border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-4">
+    {/* Mobile bottom tab bar. Kept outside the backdrop-blur header:
+        backdrop-filter makes an ancestor the containing block for fixed
+        descendants, which clipped/misplaced this bar. The grid's top
+        padding reserves room inside the bar for the raised Snap circle
+        (incl. its ring) so it can never be cut off. */}
+    <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 overflow-visible bg-[#faf6ec]/95 backdrop-blur-md border-t border-slate-200 pb-safe">
+        <div className="grid grid-cols-4 pt-5 overflow-visible">
           {[
             { href: '/', label: 'Home', Icon: LayoutDashboard },
             { href: '/analytics', label: 'Analytics', Icon: BarChart2 },
@@ -142,7 +148,7 @@ export default function Navbar() {
               }`}
             >
               {href === '/upload' ? (
-                <span className="flex items-center justify-center w-12 h-12 -mt-6 rounded-full bg-emerald-600 text-white shadow-lg ring-4 ring-[#faf6ec]">
+                <span className="relative z-10 flex shrink-0 items-center justify-center w-12 h-12 -mt-5 rounded-full bg-emerald-600 text-white shadow-lg ring-4 ring-[#faf6ec]">
                   <Icon className="w-6 h-6" />
                 </span>
               ) : (
@@ -152,7 +158,7 @@ export default function Navbar() {
             </Link>
           ))}
         </div>
-      </nav>
-    </header>
+    </nav>
+    </>
   );
 }
