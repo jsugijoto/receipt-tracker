@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { postJson } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -34,10 +34,16 @@ export default function DashboardPage() {
   const [activeReceipt, setActiveReceipt] = useState<Receipt | null>(null);
   const [isBatchDecoding, setIsBatchDecoding] = useState(false);
   const [batchDecodeMessage, setBatchDecodeMessage] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    done: number;
+    total: number;
+    current: string;
+  } | null>(null);
+  const batchCancelRef = useRef(false);
 
   // Fetch receipts for authenticated user
-  const fetchReceipts = async () => {
-    setLoading(true);
+  const fetchReceipts = async (silent = false) => {
+    if (!silent) setLoading(true);
     setLoadError(null);
 
     // Don't spin forever if the backend is down or still waking up
@@ -85,7 +91,7 @@ export default function DashboardPage() {
           : "Couldn't load your receipts. The backend may be down or still waking up — try again in a minute."
       );
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -141,27 +147,92 @@ export default function DashboardPage() {
   // Count receipts that haven't been AI-decoded yet
   const undecoded = receipts.filter((r) => !r.raw_ocr_json?.ai_decoded);
 
+  // Decode one receipt per request. The old single request for up to 50
+  // receipts ran past the 60s server limit, the connection dropped, and
+  // all the user saw was a spinner then a network error. Per-receipt
+  // requests give live progress and partial results if one fails.
   const handleBatchDecode = async () => {
     if (isBatchDecoding) return;
+    const queue = [...undecoded];
+    if (queue.length === 0) {
+      setBatchDecodeMessage('✅ All receipts are already decoded!');
+      return;
+    }
     setIsBatchDecoding(true);
     setBatchDecodeMessage(null);
-    try {
-      const { res: res, json: json } = await postJson('/api/ai/batch-decode', { limit: 50 });
-      if (!res.ok || !json.success) throw new Error(json.error || 'Batch decode failed');
+    batchCancelRef.current = false;
 
-      if (json.processedCount === 0) {
-        setBatchDecodeMessage('✅ All receipts are already decoded!');
-      } else {
-        setBatchDecodeMessage(
-          `✅ Done! Decoded ${json.processedCount} receipt${json.processedCount > 1 ? 's' : ''} (${json.totalItemsUpdated} items clarified).`
+    let decodedCount = 0;
+    let itemsUpdated = 0;
+    const failed: string[] = [];
+
+    for (let i = 0; i < queue.length; i++) {
+      if (batchCancelRef.current) break;
+      const receipt = queue[i];
+      setBatchProgress({
+        done: i,
+        total: queue.length,
+        current: receipt.vendor_name || 'receipt',
+      });
+      try {
+        const { res, json } = await postJson(
+          '/api/ai/batch-decode',
+          { receiptIds: [receipt.id] },
+          // No retry: re-running a dropped decode just burns quota.
+          // 50s fits inside the server's 60s limit.
+          { timeoutMs: 50000, retries: 0 }
         );
-        // Refresh receipts to pick up the updated raw_ocr_json
-        await fetchReceipts();
+        if (!res.ok) throw new Error(json.error || `Server error (${res.status})`);
+        if (json.processedCount > 0) {
+          decodedCount += json.processedCount;
+          itemsUpdated += json.totalItemsUpdated || 0;
+          // Mark locally so the banner count ticks down live
+          setReceipts((prev) =>
+            prev.map((r) =>
+              r.id === receipt.id
+                ? { ...r, raw_ocr_json: { ...(r.raw_ocr_json || {}), ai_decoded: true } }
+                : r
+            )
+          );
+        } else if (Array.isArray(json.failures) && json.failures.length > 0) {
+          failed.push(`${receipt.vendor_name || 'Receipt'}: ${json.failures[0].error}`);
+        } else {
+          // Already decoded on the server; count it as done
+          decodedCount += 1;
+        }
+      } catch (err: any) {
+        failed.push(`${receipt.vendor_name || 'Receipt'}: ${err.message}`);
       }
-    } catch (err: any) {
-      setBatchDecodeMessage(`❌ Error: ${err.message}`);
-    } finally {
-      setIsBatchDecoding(false);
+      setBatchProgress({
+        done: i + 1,
+        total: queue.length,
+        current: receipt.vendor_name || 'receipt',
+      });
+    }
+
+    setBatchProgress(null);
+    setIsBatchDecoding(false);
+
+    const stopped = batchCancelRef.current;
+    if (decodedCount > 0) {
+      // Silent refresh to pick up the real decoded data
+      await fetchReceipts(true);
+    }
+    if (failed.length === 0 && !stopped) {
+      setBatchDecodeMessage(
+        `✅ Done! Decoded ${decodedCount} receipt${decodedCount === 1 ? '' : 's'} (${itemsUpdated} items clarified).`
+      );
+    } else if (decodedCount > 0) {
+      setBatchDecodeMessage(
+        `⚠️ Decoded ${decodedCount} of ${queue.length} receipts (${itemsUpdated} items).` +
+          (stopped ? ' Stopped early.' : '') +
+          (failed.length > 0 ? ` Failed: ${failed.join(' · ')}` : '')
+      );
+    } else {
+      setBatchDecodeMessage(
+        `❌ Couldn't decode any receipts.` +
+          (failed.length > 0 ? ` ${failed.join(' · ')}` : '')
+      );
     }
   };
 
@@ -186,7 +257,7 @@ export default function DashboardPage() {
       </div>
 
       {/* AI Retroactive Upgrade Banner */}
-      {!loading && undecoded.length > 0 && !batchDecodeMessage && (
+      {!loading && (undecoded.length > 0 || isBatchDecoding) && !batchDecodeMessage && (
         <div className="p-4 bg-gradient-to-r from-purple-50 via-indigo-50/50 to-slate-50 border border-purple-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex items-start sm:items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-purple-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
@@ -197,30 +268,58 @@ export default function DashboardPage() {
                 ✨ AI Item Decoder Available
               </p>
               <p className="text-xs text-slate-600 mt-0.5">
-                {undecoded.length} receipt{undecoded.length > 1 ? 's' : ''} haven&apos;t been
-                decoded yet. Clarify cryptic register codes (e.g. &quot;KS ORG EVOO 2L&quot;)
-                into plain English for all past receipts at once.
+                {isBatchDecoding && batchProgress ? (
+                  <>
+                    Decoding {batchProgress.done} of {batchProgress.total}
+                    {batchProgress.done < batchProgress.total
+                      ? ` — working on ${batchProgress.current}…`
+                      : '…'}
+                  </>
+                ) : (
+                  <>
+                    {undecoded.length} receipt{undecoded.length > 1 ? 's' : ''} haven&apos;t
+                    been decoded yet. Clarify cryptic register codes (e.g. &quot;KS ORG EVOO
+                    2L&quot;) into plain English for all past receipts at once.
+                  </>
+                )}
               </p>
+              {isBatchDecoding && batchProgress && (
+                <div className="mt-2 h-1.5 w-full max-w-xs rounded-full bg-purple-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-purple-600 transition-all duration-300"
+                    style={{
+                      width: `${Math.round((batchProgress.done / Math.max(batchProgress.total, 1)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleBatchDecode}
-            disabled={isBatchDecoding}
-            className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-purple-600 hover:bg-purple-700 disabled:bg-purple-400 text-white text-xs font-bold rounded-xl shadow-sm transition"
-          >
-            {isBatchDecoding ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Decoding all...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Decode All Past Receipts</span>
-              </>
-            )}
-          </button>
+          {isBatchDecoding ? (
+            <button
+              type="button"
+              onClick={() => {
+                batchCancelRef.current = true;
+              }}
+              className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-purple-300 hover:bg-purple-50 text-purple-700 text-xs font-bold rounded-xl shadow-sm transition"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>
+                {batchProgress
+                  ? `${batchProgress.done}/${batchProgress.total} — Stop`
+                  : 'Stop'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleBatchDecode}
+              className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Decode All Past Receipts</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -230,7 +329,9 @@ export default function DashboardPage() {
           className={`p-4 rounded-2xl border flex items-center justify-between gap-3 text-sm font-medium shadow-xs ${
             batchDecodeMessage.startsWith('❌')
               ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : batchDecodeMessage.startsWith('⚠️')
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
           <div className="flex items-center gap-2">
@@ -334,7 +435,7 @@ export default function DashboardPage() {
             <div className="mt-5">
               <button
                 type="button"
-                onClick={fetchReceipts}
+                onClick={() => fetchReceipts()}
                 className="inline-flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl shadow transition"
               >
                 <span>Try Again</span>
