@@ -147,10 +147,12 @@ export default function DashboardPage() {
   // Count receipts that haven't been AI-decoded yet
   const undecoded = receipts.filter((r) => !r.raw_ocr_json?.ai_decoded);
 
-  // Decode one receipt per request. The old single request for up to 50
-  // receipts ran past the 60s server limit, the connection dropped, and
-  // all the user saw was a spinner then a network error. Per-receipt
-  // requests give live progress and partial results if one fails.
+  // Decode runs on the server, not in this tab. iOS Safari suspends
+  // JS and in-flight fetches when the phone locks, so the old
+  // client-driven loop died with the screen. Now: one fast enqueue
+  // request, then poll the DB for progress. Locking the phone only
+  // pauses polling; decoding continues and progress is current when
+  // you come back.
   const handleBatchDecode = async () => {
     if (isBatchDecoding) return;
     const queue = [...undecoded];
@@ -161,78 +163,107 @@ export default function DashboardPage() {
     setIsBatchDecoding(true);
     setBatchDecodeMessage(null);
     batchCancelRef.current = false;
+    setBatchProgress({ done: 0, total: queue.length, current: 'starting on server…' });
 
-    let decodedCount = 0;
-    let itemsUpdated = 0;
-    const failed: string[] = [];
+    // Keep the screen awake while watching, where supported. Not
+    // required anymore, just nicer progress.
+    let wakeLock: any = null;
+    try {
+      wakeLock = await (navigator as any).wakeLock?.request('screen');
+    } catch {
+      // unsupported / denied; server-side decode doesn't care
+    }
 
-    for (let i = 0; i < queue.length; i++) {
-      if (batchCancelRef.current) break;
-      const receipt = queue[i];
-      setBatchProgress({
-        done: i,
-        total: queue.length,
-        current: receipt.vendor_name || 'receipt',
-      });
-      try {
-        const { res, json } = await postJson(
-          '/api/ai/batch-decode',
-          { receiptIds: [receipt.id] },
-          // No retry: re-running a dropped decode just burns quota.
-          // 50s fits inside the server's 60s limit.
-          { timeoutMs: 50000, retries: 0 }
+    try {
+      const { res, json } = await postJson(
+        '/api/ai/batch-decode',
+        { receiptIds: queue.map((r) => r.id), async: true },
+        { timeoutMs: 30000, retries: 0 }
+      );
+      if (!res.ok) throw new Error(json.error || `Server error (${res.status})`);
+      const startedAt = json.startedAt || new Date().toISOString();
+      const queueIds = new Set(queue.map((r) => r.id));
+      const vendorById = new Map(queue.map((r) => [r.id, r.vendor_name || 'Receipt']));
+
+      // Poll until every queued receipt is decoded or has a fresh
+      // error recorded, or progress stalls (server run ended early;
+      // tapping Decode All again resumes the rest).
+      let lastDone = -1;
+      let lastProgressAt = Date.now();
+      for (;;) {
+        if (batchCancelRef.current) break;
+        await new Promise((r) => setTimeout(r, 4000));
+        if (document.visibilityState === 'hidden') continue;
+        const { data, error } = await supabase
+          .from('receipts')
+          .select('id, vendor_name, raw_ocr_json')
+          .in('id', [...queueIds]);
+        if (error || !data) continue;
+        const decoded = data.filter((r: any) => r.raw_ocr_json?.ai_decoded);
+        const failedRows = data.filter(
+          (r: any) =>
+            !r.raw_ocr_json?.ai_decoded &&
+            r.raw_ocr_json?.ai_decode_error?.at &&
+            r.raw_ocr_json.ai_decode_error.at >= startedAt
         );
-        if (!res.ok) throw new Error(json.error || `Server error (${res.status})`);
-        if (json.processedCount > 0) {
-          decodedCount += json.processedCount;
-          itemsUpdated += json.totalItemsUpdated || 0;
-          // Mark locally so the banner count ticks down live
-          setReceipts((prev) =>
-            prev.map((r) =>
-              r.id === receipt.id
-                ? { ...r, raw_ocr_json: { ...(r.raw_ocr_json || {}), ai_decoded: true } }
-                : r
-            )
-          );
-        } else if (Array.isArray(json.failures) && json.failures.length > 0) {
-          failed.push(`${receipt.vendor_name || 'Receipt'}: ${json.failures[0].error}`);
-        } else {
-          // Already decoded on the server; count it as done
-          decodedCount += 1;
+        const done = decoded.length + failedRows.length;
+        const pending = data.filter(
+          (r: any) => !decoded.includes(r) && !failedRows.includes(r)
+        );
+        setBatchProgress({
+          done,
+          total: queue.length,
+          current: pending[0]?.vendor_name || 'finishing…',
+        });
+        // Tick the banner count down live
+        const decodedIds = new Set(decoded.map((r: any) => r.id));
+        setReceipts((prev) =>
+          prev.map((r) =>
+            decodedIds.has(r.id) && !r.raw_ocr_json?.ai_decoded
+              ? { ...r, raw_ocr_json: { ...(r.raw_ocr_json || {}), ai_decoded: true } }
+              : r
+          )
+        );
+        if (done !== lastDone) {
+          lastDone = done;
+          lastProgressAt = Date.now();
         }
-      } catch (err: any) {
-        failed.push(`${receipt.vendor_name || 'Receipt'}: ${err.message}`);
+        if (done >= queue.length) {
+          const failed = failedRows.map(
+            (r: any) =>
+              `${vendorById.get(r.id)}: ${r.raw_ocr_json.ai_decode_error.error}`
+          );
+          await fetchReceipts(true);
+          setBatchDecodeMessage(
+            failed.length === 0
+              ? `✅ Done! Decoded ${decoded.length} receipt${decoded.length === 1 ? '' : 's'}.`
+              : `⚠️ Decoded ${decoded.length} of ${queue.length}. Failed: ${failed.join(' · ')}`
+          );
+          break;
+        }
+        if (Date.now() - lastProgressAt > 180000) {
+          await fetchReceipts(true);
+          setBatchDecodeMessage(
+            `⚠️ Decoded ${decoded.length} of ${queue.length} so far; the server run ended before finishing. Tap Decode All again to resume the rest — you can lock your phone, it runs on the server.`
+          );
+          break;
+        }
       }
-      setBatchProgress({
-        done: i + 1,
-        total: queue.length,
-        current: receipt.vendor_name || 'receipt',
-      });
-    }
-
-    setBatchProgress(null);
-    setIsBatchDecoding(false);
-
-    const stopped = batchCancelRef.current;
-    if (decodedCount > 0) {
-      // Silent refresh to pick up the real decoded data
-      await fetchReceipts(true);
-    }
-    if (failed.length === 0 && !stopped) {
-      setBatchDecodeMessage(
-        `✅ Done! Decoded ${decodedCount} receipt${decodedCount === 1 ? '' : 's'} (${itemsUpdated} items clarified).`
-      );
-    } else if (decodedCount > 0) {
-      setBatchDecodeMessage(
-        `⚠️ Decoded ${decodedCount} of ${queue.length} receipts (${itemsUpdated} items).` +
-          (stopped ? ' Stopped early.' : '') +
-          (failed.length > 0 ? ` Failed: ${failed.join(' · ')}` : '')
-      );
-    } else {
-      setBatchDecodeMessage(
-        `❌ Couldn't decode any receipts.` +
-          (failed.length > 0 ? ` ${failed.join(' · ')}` : '')
-      );
+      if (batchCancelRef.current) {
+        // Stop only stops watching; the server run finishes on its own.
+        setBatchDecodeMessage(
+          'Stopped watching. Decoding continues on the server; refresh in a bit to see results.'
+        );
+        await fetchReceipts(true);
+      }
+    } catch (err: any) {
+      setBatchDecodeMessage(`❌ Couldn't start decoding. ${err.message}`);
+    } finally {
+      try {
+        await wakeLock?.release();
+      } catch {}
+      setBatchProgress(null);
+      setIsBatchDecoding(false);
     }
   };
 
@@ -270,7 +301,7 @@ export default function DashboardPage() {
               <p className="text-xs text-slate-600 mt-0.5">
                 {isBatchDecoding && batchProgress ? (
                   <>
-                    Decoding {batchProgress.done} of {batchProgress.total}
+                    Decoding on server {batchProgress.done} of {batchProgress.total} — safe to lock your phone
                     {batchProgress.done < batchProgress.total
                       ? ` — working on ${batchProgress.current}…`
                       : '…'}
