@@ -40,8 +40,10 @@ export interface OCRParsedResult {
   tip_aware?: boolean;
   category: string;
   notes?: string;
+  ai_decoded?: DecodedReceiptAI;
   items: {
     item_description: string;
+    raw_description?: string;
     quantity: number;
     unit_price?: number;
     total_price: number;

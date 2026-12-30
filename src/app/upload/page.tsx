@@ -228,7 +228,7 @@ export default function UploadPage() {
           vendor_name: parsedData.vendor_name,
           category: parsedData.category,
           items: parsedData.items.map((it) => ({
-            item_description: it.item_description,
+            item_description: (it as any).raw_description || it.item_description,
             quantity: it.quantity,
             total_price: it.total_price,
             category: it.category,
@@ -253,7 +253,8 @@ export default function UploadPage() {
           ...parsedData,
           items: updated,
           notes: parsedData.notes || decoded.summary,
-        });
+          ai_decoded: decoded,
+        } as any);
         setAiSummary(decoded.summary);
       }
     } catch (err: any) {
@@ -395,6 +396,12 @@ export default function UploadPage() {
             image_hash: imageHash,
             tip_aware: true,
             tip_aware_at: new Date().toISOString(),
+            // Auto-decoded at OCR time (or via Clarify): stamp it so
+            // Decode All doesn't redo this receipt. No marker when
+            // decode failed, backfill will catch it.
+            ...((parsedData as any).ai_decoded
+              ? { ai_decoded_at: new Date().toISOString() }
+              : {}),
           },
         });
 

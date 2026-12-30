@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse, after } from 'next/server';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
-import { generateContentWithFallback, friendlyGeminiError } from '@/lib/gemini';
+import { friendlyGeminiError } from '@/lib/gemini';
 import { makeUsageTracker } from '@/lib/usage';
+import { decodeItemsWithAi } from '@/lib/decode';
+import { receiptNeedsDecode } from '@/lib/decodeDetect';
 
 export const maxDuration = 300;
 
@@ -96,86 +98,13 @@ for (const receipt of toProcess) {
       it.item_description,
   }));
 
-  const prompt = `You are an expert retail POS (Point of Sale), grocery receipt, and SKU decoding specialist.
-Receipts frequently print cryptic, truncated, or abbreviated register text (e.g. "KS ORG EVOO 2L", "AVO HASS 4CT", "TP ULTRA 30PK", "XYZ 123", "CHK BRST BNLS SKNLS", "BANANA 4011", "HDW HEX BLT 1/4").
-
-Store / Vendor: "${receipt.vendor_name || 'Retail Store'}"
-Category: "${receipt.category || 'General'}"
-
-Items to decode:
-${JSON.stringify(
-  sourceItems.map((it: any) => ({
-original_description: it.source_description,
-quantity: it.quantity || 1,
-price: it.total_price || 0,
-category: it.category,
-  })),
-  null,
-  2
-)}
-
-TASKS:
-1. Decode each item into a clear, natural English name that a consumer would immediately understand:
-   - Expand brand abbreviations (e.g. KS -> Kirkland Signature, GV -> Great Value, TJ -> Trader Joe's).
-   - Expand food cuts, sizes, weights, and packaging (e.g. "BNLS SKNLS" -> "Boneless Skinless", "2L" -> "2 Liters", "4CT" -> "4-Pack").
-   - If an item is an opaque POS SKU/code (e.g. "XYZ 123" or barcode), deduce what it likely represents in this store's context or label cleanly (e.g. "Store SKU Item #123").
-   - Provide a brief "explanation" of acronyms.
-   - Assign a clean "sub_category" (e.g. "Produce", "Pantry", "Household", "Snacks", "Meat", "Hardware").
-   - Confidence: "high", "medium", or "low".
-
-2. Provide an overarching "summary":
-   - A friendly 1-2 sentence overview answering "What did I buy here?".
-
-3. Provide "key_highlights":
-   - 2 to 4 bullet highlight names of the main items.`;
-
   try {
-    const response = await withTimeout(
-      generateContentWithFallback(ai, {
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: {
-        // Decoding register codes doesn't need deep reasoning;
-        // default thinking made single receipts take 40s+.
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            summary: { type: Type.STRING },
-            key_highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
-            decoded_items: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  original_description: { type: Type.STRING },
-                  clarified_name: { type: Type.STRING },
-                  explanation: { type: Type.STRING },
-                  sub_category: { type: Type.STRING },
-                  confidence: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
-                },
-                required: ['original_description', 'clarified_name'],
-              },
-            },
-          },
-          required: ['summary', 'decoded_items'],
-        },
-      },
-      }, 'batch-decode', makeUsageTracker(supabase, userId)),
+    const decodedResult = await withTimeout(
+      decodeItemsWithAi(ai, receipt.vendor_name, receipt.category, sourceItems, 'batch-decode', makeUsageTracker(supabase, userId)),
       GEMINI_TIMEOUT_MS,
       'Gemini decode'
     );
 
-    const outputText = response.text?.trim() || '{}';
-    const decodedResult = JSON.parse(outputText);
-    // Original code is kept verbatim in the mapping (raw view in the
-    // app reads it), whatever the model echoed back.
-    if (Array.isArray(decodedResult.decoded_items)) {
-      decodedResult.decoded_items = decodedResult.decoded_items.map((dec: any, i: number) => ({
-        ...dec,
-        original_description: sourceItems[i]?.source_description || dec.original_description,
-      }));
-    }
 
     // Update items in database (parallel; sequential updates on a
     // big Costco receipt added seconds per receipt)
@@ -305,7 +234,7 @@ export async function POST(request: NextRequest) {
     // where the quota/time budget cut it off instead of redoing work.
     const needsDecoding = receipts.filter(
       (r) =>
-        (forceAll || !r.raw_ocr_json?.ai_decoded) &&
+        (forceAll || receiptNeedsDecode(r)) &&
         !(runId && r.raw_ocr_json?.ai_decode_run === runId)
     );
     const toProcess = asyncMode ? needsDecoding : needsDecoding.slice(0, MAX_PER_REQUEST);

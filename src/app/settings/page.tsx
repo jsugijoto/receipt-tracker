@@ -11,6 +11,7 @@ import { freeDailyLimit, pacificDayStart, pacificMonthStart } from '@/lib/usage'
 import { normalizeVenmoUsername } from '@/lib/venmo';
 import { resolveDisplayName, saveDisplayName, syncMyDisplayName } from '@/lib/profile';
 import { useBatchDecode, confirmDecode } from '@/lib/useBatchDecode';
+import { receiptNeedsDecode } from '@/lib/decodeDetect';
 
 const QUOTA_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
 import {
@@ -195,7 +196,7 @@ export default function SettingsPage() {
   };
 
   const total = receipts.reduce((sum, r) => sum + Number(r.total_amount || 0), 0);
-  const undecoded = receipts.filter((r) => !r.raw_ocr_json?.ai_decoded);
+  const undecoded = receipts.filter((r) => receiptNeedsDecode(r));
   const decode = useBatchDecode(supabase, async () => {
     const { data } = await supabase
       .from('receipts')

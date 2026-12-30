@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { postJson } from '@/lib/api';
 import { useBatchDecode, confirmDecode } from '@/lib/useBatchDecode';
+import { receiptNeedsDecode } from '@/lib/decodeDetect';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -321,7 +322,7 @@ export default function DashboardPage() {
   };
 
   // Count receipts that haven't been AI-decoded yet
-  const undecoded = receipts.filter((r) => !r.raw_ocr_json?.ai_decoded);
+  const undecoded = receipts.filter((r) => receiptNeedsDecode(r));
 
   // Decode runs on the server via the shared hook (also used in
   // Settings); confirming shows the exact receipt count first.
