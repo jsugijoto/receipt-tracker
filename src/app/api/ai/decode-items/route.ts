@@ -150,9 +150,23 @@ TASKS:
           ? `${receiptRecord.notes}\n[AI Decoded]: ${decodedResult.summary}`
           : decodedResult.summary;
 
+        // Keep the original register code verbatim in the mapping;
+        // on a re-decode the true original is in the prior mapping.
+        const prior = receiptRecord.raw_ocr_json?.ai_decoded?.decoded_items;
+        if (Array.isArray(decodedResult.decoded_items)) {
+          decodedResult.decoded_items = decodedResult.decoded_items.map((dec: any, i: number) => ({
+            ...dec,
+            original_description:
+              (Array.isArray(prior) && prior[i]?.original_description) ||
+              items[i]?.item_description ||
+              dec.original_description,
+          }));
+        }
         const updatedRawOcr = {
           ...(receiptRecord.raw_ocr_json || {}),
           ai_decoded: decodedResult,
+          ai_decoded_at: new Date().toISOString(),
+          ai_decode_error: null,
         };
 
         await supabase

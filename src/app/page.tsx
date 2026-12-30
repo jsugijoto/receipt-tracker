@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { postJson } from '@/lib/api';
+import { useBatchDecode, confirmDecode } from '@/lib/useBatchDecode';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -62,14 +63,6 @@ export default function DashboardPage() {
   const [folderError, setFolderError] = useState<string | null>(null);
   const [sharedFolder, setSharedFolder] = useState<Collection | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<Receipt | null>(null);
-  const [isBatchDecoding, setIsBatchDecoding] = useState(false);
-  const [batchDecodeMessage, setBatchDecodeMessage] = useState<string | null>(null);
-  const [batchProgress, setBatchProgress] = useState<{
-    done: number;
-    total: number;
-    current: string;
-  } | null>(null);
-  const batchCancelRef = useRef(false);
   const [isReprocessing, setIsReprocessing] = useState(false);
   const [reprocessMessage, setReprocessMessage] = useState<string | null>(null);
   const [reprocessProgress, setReprocessProgress] = useState<{
@@ -330,124 +323,25 @@ export default function DashboardPage() {
   // Count receipts that haven't been AI-decoded yet
   const undecoded = receipts.filter((r) => !r.raw_ocr_json?.ai_decoded);
 
-  // Decode runs on the server, not in this tab. iOS Safari suspends
-  // JS and in-flight fetches when the phone locks, so the old
-  // client-driven loop died with the screen. Now: one fast enqueue
-  // request, then poll the DB for progress. Locking the phone only
-  // pauses polling; decoding continues and progress is current when
-  // you come back.
-  const handleBatchDecode = async () => {
-    if (isBatchDecoding) return;
-    const queue = [...undecoded];
+  // Decode runs on the server via the shared hook (also used in
+  // Settings); confirming shows the exact receipt count first.
+  const {
+    isDecoding: isBatchDecoding,
+    message: batchDecodeMessage,
+    setMessage: setBatchDecodeMessage,
+    progress: batchProgress,
+    start: startBatchDecode,
+    stopWatching: stopBatchWatching,
+  } = useBatchDecode(supabase, () => fetchReceipts(true));
+
+  const handleBatchDecode = (force: boolean) => {
+    const queue = force ? receipts : undecoded;
     if (queue.length === 0) {
       setBatchDecodeMessage('✅ All receipts are already decoded!');
       return;
     }
-    setIsBatchDecoding(true);
-    setBatchDecodeMessage(null);
-    batchCancelRef.current = false;
-    setBatchProgress({ done: 0, total: queue.length, current: 'starting on server…' });
-
-    // Keep the screen awake while watching, where supported. Not
-    // required anymore, just nicer progress.
-    let wakeLock: any = null;
-    try {
-      wakeLock = await (navigator as any).wakeLock?.request('screen');
-    } catch {
-      // unsupported / denied; server-side decode doesn't care
-    }
-
-    try {
-      const { res, json } = await postJson(
-        '/api/ai/batch-decode',
-        { receiptIds: queue.map((r) => r.id), async: true },
-        { timeoutMs: 30000, retries: 0 }
-      );
-      if (!res.ok) throw new Error(json.error || `Server error (${res.status})`);
-      const startedAt = json.startedAt || new Date().toISOString();
-      const queueIds = new Set(queue.map((r) => r.id));
-      const vendorById = new Map(queue.map((r) => [r.id, r.vendor_name || 'Receipt']));
-
-      // Poll until every queued receipt is decoded or has a fresh
-      // error recorded, or progress stalls (server run ended early;
-      // tapping Decode All again resumes the rest).
-      let lastDone = -1;
-      let lastProgressAt = Date.now();
-      for (;;) {
-        if (batchCancelRef.current) break;
-        await new Promise((r) => setTimeout(r, 4000));
-        if (document.visibilityState === 'hidden') continue;
-        const { data, error } = await supabase
-          .from('receipts')
-          .select('id, vendor_name, raw_ocr_json')
-          .in('id', [...queueIds]);
-        if (error || !data) continue;
-        const decoded = data.filter((r: any) => r.raw_ocr_json?.ai_decoded);
-        const failedRows = data.filter(
-          (r: any) =>
-            !r.raw_ocr_json?.ai_decoded &&
-            r.raw_ocr_json?.ai_decode_error?.at &&
-            r.raw_ocr_json.ai_decode_error.at >= startedAt
-        );
-        const done = decoded.length + failedRows.length;
-        const pending = data.filter(
-          (r: any) => !decoded.includes(r) && !failedRows.includes(r)
-        );
-        setBatchProgress({
-          done,
-          total: queue.length,
-          current: pending[0]?.vendor_name || 'finishing…',
-        });
-        // Tick the banner count down live
-        const decodedIds = new Set(decoded.map((r: any) => r.id));
-        setReceipts((prev) =>
-          prev.map((r) =>
-            decodedIds.has(r.id) && !r.raw_ocr_json?.ai_decoded
-              ? { ...r, raw_ocr_json: { ...(r.raw_ocr_json || {}), ai_decoded: true } }
-              : r
-          )
-        );
-        if (done !== lastDone) {
-          lastDone = done;
-          lastProgressAt = Date.now();
-        }
-        if (done >= queue.length) {
-          const failed = failedRows.map(
-            (r: any) =>
-              `${vendorById.get(r.id)}: ${r.raw_ocr_json.ai_decode_error.error}`
-          );
-          await fetchReceipts(true);
-          setBatchDecodeMessage(
-            failed.length === 0
-              ? `✅ Done! Decoded ${decoded.length} receipt${decoded.length === 1 ? '' : 's'}.`
-              : `⚠️ Decoded ${decoded.length} of ${queue.length}. Failed: ${failed.join(' · ')}`
-          );
-          break;
-        }
-        if (Date.now() - lastProgressAt > 180000) {
-          await fetchReceipts(true);
-          setBatchDecodeMessage(
-            `⚠️ Decoded ${decoded.length} of ${queue.length} so far; the server run ended before finishing. Tap Decode All again to resume the rest — you can lock your phone, it runs on the server.`
-          );
-          break;
-        }
-      }
-      if (batchCancelRef.current) {
-        // Stop only stops watching; the server run finishes on its own.
-        setBatchDecodeMessage(
-          'Stopped watching. Decoding continues on the server; refresh in a bit to see results.'
-        );
-        await fetchReceipts(true);
-      }
-    } catch (err: any) {
-      setBatchDecodeMessage(`❌ Couldn't start decoding. ${err.message}`);
-    } finally {
-      try {
-        await wakeLock?.release();
-      } catch {}
-      setBatchProgress(null);
-      setIsBatchDecoding(false);
-    }
+    if (!confirmDecode(queue.length, force)) return;
+    startBatchDecode(queue, { force });
   };
 
   // Only pre-tip-fix restaurant receipts need re-OCR. New uploads are
@@ -632,7 +526,7 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => {
-                batchCancelRef.current = true;
+                stopBatchWatching();
               }}
               className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-purple-300 hover:bg-purple-50 text-purple-700 text-xs font-bold rounded-xl shadow-sm transition"
             >
@@ -646,11 +540,20 @@ export default function DashboardPage() {
           ) : (
             <button
               type="button"
-              onClick={handleBatchDecode}
+              onClick={() => handleBatchDecode(false)}
               className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Decode All Past Receipts</span>
+            </button>
+          )}
+          {!isBatchDecoding && receipts.length > undecoded.length && (
+            <button
+              type="button"
+              onClick={() => handleBatchDecode(true)}
+              className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-purple-300 hover:bg-purple-50 text-purple-700 text-xs font-bold rounded-xl shadow-sm transition"
+            >
+              <span>Re-decode all {receipts.length}</span>
             </button>
           )}
         </div>

@@ -39,7 +39,8 @@ async function decodeReceipts(
   userId: string,
   apiKey: string,
   toProcess: any[],
-  deadline: number
+  deadline: number,
+  runId?: string
 ) {
 // Decode receipts sequentially (rate limits, clean updates), stopping
 // at the deadline so a background run ends before the function does.
@@ -74,6 +75,8 @@ for (const receipt of toProcess) {
         raw_ocr_json: {
           ...(receipt.raw_ocr_json || {}),
           ai_decoded: { summary: '', key_highlights: [], decoded_items: [] },
+          ai_decoded_at: new Date().toISOString(),
+          ai_decode_run: runId || null,
         },
       })
       .eq('id', receipt.id)
@@ -81,6 +84,17 @@ for (const receipt of toProcess) {
     processedIds.push(receipt.id);
     continue;
   }
+
+  // Preserve the original register code across re-decodes: item rows
+  // were overwritten with clarified names last time, so the true
+  // original lives in the previous ai_decoded mapping.
+  const priorDecoded = receipt.raw_ocr_json?.ai_decoded?.decoded_items;
+  const sourceItems = items.map((it: any, i: number) => ({
+    ...it,
+    source_description:
+      (Array.isArray(priorDecoded) && priorDecoded[i]?.original_description) ||
+      it.item_description,
+  }));
 
   const prompt = `You are an expert retail POS (Point of Sale), grocery receipt, and SKU decoding specialist.
 Receipts frequently print cryptic, truncated, or abbreviated register text (e.g. "KS ORG EVOO 2L", "AVO HASS 4CT", "TP ULTRA 30PK", "XYZ 123", "CHK BRST BNLS SKNLS", "BANANA 4011", "HDW HEX BLT 1/4").
@@ -90,8 +104,8 @@ Category: "${receipt.category || 'General'}"
 
 Items to decode:
 ${JSON.stringify(
-  items.map((it: any) => ({
-original_description: it.item_description,
+  sourceItems.map((it: any) => ({
+original_description: it.source_description,
 quantity: it.quantity || 1,
 price: it.total_price || 0,
 category: it.category,
@@ -154,6 +168,14 @@ TASKS:
 
     const outputText = response.text?.trim() || '{}';
     const decodedResult = JSON.parse(outputText);
+    // Original code is kept verbatim in the mapping (raw view in the
+    // app reads it), whatever the model echoed back.
+    if (Array.isArray(decodedResult.decoded_items)) {
+      decodedResult.decoded_items = decodedResult.decoded_items.map((dec: any, i: number) => ({
+        ...dec,
+        original_description: sourceItems[i]?.source_description || dec.original_description,
+      }));
+    }
 
     // Update items in database (parallel; sequential updates on a
     // big Costco receipt added seconds per receipt)
@@ -177,16 +199,21 @@ TASKS:
     }
 
     // Update receipt notes and raw_ocr_json
-    const updatedNotes = receipt.notes
-      ? receipt.notes.includes(decodedResult.summary)
-        ? receipt.notes
-        : `${receipt.notes}\n[AI Decoded]: ${decodedResult.summary}`
+    const notesWithoutOldSummary = (receipt.notes || '')
+      .split('\n')
+      .filter((line: string) => !line.startsWith('[AI Decoded]:'))
+      .join('\n')
+      .trim();
+    const updatedNotes = notesWithoutOldSummary
+      ? `${notesWithoutOldSummary}\n[AI Decoded]: ${decodedResult.summary}`
       : decodedResult.summary;
 
     const updatedRawOcr = {
       ...(receipt.raw_ocr_json || {}),
       ai_decoded: decodedResult,
-    ai_decode_error: null,
+      ai_decoded_at: new Date().toISOString(),
+      ai_decode_run: runId || null,
+      ai_decode_error: null,
     };
 
     await supabase
@@ -249,32 +276,38 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const { receiptIds, limit = 20, forceAll = false, async: asyncMode = false } = body;
+    const { receiptIds, forceAll = false, async: asyncMode = false, runId } = body;
 
-    // 2. Query target receipts
-    let query = supabase
-      .from('receipts')
-      .select('id, vendor_name, category, notes, raw_ocr_json')
-      .eq('user_id', user.id)
-      .order('transaction_date', { ascending: false });
-
-    if (Array.isArray(receiptIds) && receiptIds.length > 0) {
-      query = query.in('id', asyncMode ? receiptIds : receiptIds.slice(0, MAX_PER_REQUEST));
-    } else if (!forceAll) {
-      // Fetch extra rows: the undecoded filter runs below, so limiting
-      // here first would shrink the batch whenever recent receipts are
-      // already decoded.
-      query = query.limit(Math.max(limit, MAX_PER_REQUEST) * 4);
+    // 2. Query target receipts. No count cap: Decode All means ALL
+    // past receipts. Page through in chunks so PostgREST's row cap
+    // can't silently truncate a big library.
+    const receipts: any[] = [];
+    const PAGE = 500;
+    for (let from = 0; ; from += PAGE) {
+      let query = supabase
+        .from('receipts')
+        .select('id, vendor_name, category, notes, raw_ocr_json')
+        .eq('user_id', user.id)
+        .order('transaction_date', { ascending: false })
+        .range(from, from + PAGE - 1);
+      if (Array.isArray(receiptIds) && receiptIds.length > 0) {
+        query = query.in('id', asyncMode ? receiptIds : receiptIds.slice(0, MAX_PER_REQUEST));
+      }
+      const { data, error: fetchErr } = await query;
+      if (fetchErr) throw fetchErr;
+      receipts.push(...(data || []));
+      if (!data || data.length < PAGE) break;
+      if (Array.isArray(receiptIds) && receiptIds.length > 0 && receipts.length >= receiptIds.length) break;
     }
 
-    const { data: receipts, error: fetchErr } = await query;
-    if (fetchErr) throw fetchErr;
-
-    // Filter to those that truly need decoding unless forceAll is specified,
-    // then cap to what fits inside one function invocation.
-    const needsDecoding = forceAll
-      ? receipts || []
-      : (receipts || []).filter((r) => !r.raw_ocr_json?.ai_decoded);
+    // Undecoded only, unless forceAll (re-decode). Receipts already
+    // stamped with this run id are skipped so a resumed run picks up
+    // where the quota/time budget cut it off instead of redoing work.
+    const needsDecoding = receipts.filter(
+      (r) =>
+        (forceAll || !r.raw_ocr_json?.ai_decoded) &&
+        !(runId && r.raw_ocr_json?.ai_decode_run === runId)
+    );
     const toProcess = asyncMode ? needsDecoding : needsDecoding.slice(0, MAX_PER_REQUEST);
     const remainingCount = needsDecoding.length - toProcess.length;
 
@@ -291,7 +324,7 @@ export async function POST(request: NextRequest) {
 
     if (asyncMode) {
       if (runningUsers.has(user.id)) {
-        return NextResponse.json({ success: true, queued: true, alreadyRunning: true, total: toProcess.length }, { status: 202 });
+        return NextResponse.json({ success: true, queued: true, alreadyRunning: true, total: toProcess.length, startedAt: new Date().toISOString() }, { status: 202 });
       }
       runningUsers.add(user.id);
       const queue = toProcess;
@@ -300,7 +333,7 @@ export async function POST(request: NextRequest) {
       // server keeps decoding and writes results to the DB.
       after(async () => {
         try {
-          const result = await decodeReceipts(supabase, userId, apiKey, queue, Date.now() + BACKGROUND_BUDGET_MS);
+          const result = await decodeReceipts(supabase, userId, apiKey, queue, Date.now() + BACKGROUND_BUDGET_MS, runId);
           console.log(`[batch-decode] background run done: ${result.processedIds.length}/${queue.length} decoded, ${result.failures.length} failed`);
         } catch (err) {
           console.error('[batch-decode] background run crashed:', err);
@@ -319,7 +352,8 @@ export async function POST(request: NextRequest) {
       user.id,
       apiKey,
       toProcess,
-      Date.now() + BACKGROUND_BUDGET_MS
+      Date.now() + BACKGROUND_BUDGET_MS,
+      runId
     );
 
     return NextResponse.json({

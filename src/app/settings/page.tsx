@@ -10,6 +10,7 @@ import { getReceiptTags } from '@/lib/receipts';
 import { freeDailyLimit, pacificDayStart, pacificMonthStart } from '@/lib/usage';
 import { normalizeVenmoUsername } from '@/lib/venmo';
 import { resolveDisplayName, saveDisplayName, syncMyDisplayName } from '@/lib/profile';
+import { useBatchDecode, confirmDecode } from '@/lib/useBatchDecode';
 
 const QUOTA_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
 import {
@@ -194,6 +195,19 @@ export default function SettingsPage() {
   };
 
   const total = receipts.reduce((sum, r) => sum + Number(r.total_amount || 0), 0);
+  const undecoded = receipts.filter((r) => !r.raw_ocr_json?.ai_decoded);
+  const decode = useBatchDecode(supabase, async () => {
+    const { data } = await supabase
+      .from('receipts')
+      .select('*')
+      .order('transaction_date', { ascending: false });
+    if (data) setReceipts(data as Receipt[]);
+  });
+  const runDecode = (force: boolean) => {
+    const queue = force ? receipts : undecoded;
+    if (!confirmDecode(queue.length, force)) return;
+    decode.start(queue, { force });
+  };
 
   const card = 'rounded-2xl border border-slate-200 bg-white p-4 shadow-sm';
   const rowBtn =
@@ -296,6 +310,64 @@ export default function SettingsPage() {
         <Link href="/" className={rowBtn}>
           <RefreshCw className="h-4 w-4" /> Reprocess tools (on Home)
         </Link>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Sparkles className="h-4 w-4 text-purple-600" /> Decode register codes
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          Turn cryptic register text (e.g. &quot;KS ORG EVOO 2L&quot;) into plain English
+          (&quot;Kirkland Signature Organic Extra Virgin Olive Oil 2 Liters&quot;) for all past
+          receipts at once. Runs on the server, safe to lock your phone. Original codes are kept
+          (raw view on each receipt). One AI request per receipt; it stops before the free quota
+          would charge you and resumes where it left off.
+        </p>
+        <p className="mt-2 text-xs text-slate-500">
+          {loading
+            ? 'Loading receipts…'
+            : `${receipts.length} receipts · ${undecoded.length} not decoded yet`}
+        </p>
+        {decode.isDecoding && decode.progress ? (
+          <div className="mt-3">
+            <p className="text-xs font-medium text-purple-800">
+              Decoding on server {decode.progress.done} of {decode.progress.total}
+              {decode.progress.done < decode.progress.total
+                ? ` — working on ${decode.progress.current}…`
+                : '…'}
+            </p>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-purple-100">
+              <div
+                className="h-full rounded-full bg-purple-600 transition-all duration-300"
+                style={{
+                  width: `${Math.round((decode.progress.done / Math.max(decode.progress.total, 1)) * 100)}%`,
+                }}
+              />
+            </div>
+            <button onClick={decode.stopWatching} className={`${rowBtn} mt-2`}>
+              <Loader2 className="h-4 w-4 animate-spin" /> Stop watching (keeps decoding)
+            </button>
+          </div>
+        ) : (
+          <div className="mt-2 flex flex-col gap-1">
+            <button
+              onClick={() => runDecode(false)}
+              disabled={loading || undecoded.length === 0}
+              className={rowBtn}
+            >
+              <Sparkles className="h-4 w-4 text-purple-600" />
+              Decode all receipts{undecoded.length > 0 ? ` (${undecoded.length} not decoded)` : ' — all decoded'}
+            </button>
+            <button
+              onClick={() => runDecode(true)}
+              disabled={loading || receipts.length === 0}
+              className={rowBtn}
+            >
+              <RefreshCw className="h-4 w-4" /> Re-decode all {receipts.length} receipts
+            </button>
+          </div>
+        )}
+        {decode.message && <p className="mt-2 text-xs text-slate-600">{decode.message}</p>}
       </section>
 
       <section className={`${card} mt-4`}>
