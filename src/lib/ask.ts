@@ -95,7 +95,7 @@ export function parsePeriod(question: string, now = new Date()): Period | null {
     const y = now.getFullYear() - 1;
     return { label: `last year (${y})`, from: `${y}-01-01`, to: `${y}-12-31` };
   }
-  const year = q.match(/\bin\s+(20\d{2})\b/);
+  const year = q.match(/\b(?:in|from|during)\s+(20\d{2})\b/);
   if (year) {
     return { label: year[1], from: `${year[1]}-01-01`, to: `${year[1]}-12-31` };
   }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { MessageCircle, Send } from 'lucide-react';
+import { FolderOpen, MessageCircle, Send, Undo2 } from 'lucide-react';
 
 interface Quota {
   model: string;
@@ -11,10 +11,26 @@ interface Quota {
   remaining: number;
 }
 
+interface ActionPreview {
+  kind: string;
+  title: string;
+  summary: string;
+  receipt_count: number;
+  total: number;
+  receipts: { vendor: string; date: string; total: number; from_folder: string | null }[];
+  more_receipts: number;
+  warnings: string[];
+  confirm_label: string;
+}
+
 interface Msg {
   role: 'user' | 'assistant';
   text: string;
   meta?: { receipt_count: number; date_range: { from: string; to: string } | null; period_label: string };
+  preview?: ActionPreview;
+  confirmToken?: string;
+  undoToken?: string;
+  actionState?: 'pending' | 'working' | 'done' | 'cancelled' | 'undone';
 }
 
 const SUGGESTIONS = [
@@ -23,7 +39,8 @@ const SUGGESTIONS = [
   'Top vendors this year?',
   'How much have I paid in tips?',
   'Biggest receipts ever?',
-  'Spending by month lately?',
+  'Move my Costco receipts to a Groceries folder',
+  'Create a folder called Japan',
 ];
 
 export default function AskPage() {
@@ -65,12 +82,54 @@ export default function AskPage() {
           role: 'assistant',
           text: data.answer || data.error || 'Could not answer that. Try again in a minute.',
           meta: data.meta,
+          preview: data.action_preview,
+          confirmToken: data.confirm_token,
+          actionState: data.confirm_token ? 'pending' : undefined,
         },
       ]);
     } catch {
       setMessages((m) => [
         ...m,
         { role: 'assistant', text: 'Network hiccup. Try again in a minute.' },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Confirm / undo taps send only the signed token; the server holds
+  // the exact plan from the preview, so nothing here can be edited.
+  const runAction = async (index: number, kind: 'confirm' | 'undo') => {
+    const msg = messages[index];
+    const token = kind === 'confirm' ? msg?.confirmToken : msg?.undoToken;
+    if (!token || busy) return;
+    setBusy(true);
+    setMessages((m) => m.map((x, i) => (i === index ? { ...x, actionState: 'working' } : x)));
+    try {
+      const res = await fetch('/api/ai/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(kind === 'confirm' ? { confirm_token: token } : { undo_token: token }),
+      });
+      const data = await res.json();
+      if (data.quota) setQuota(data.quota);
+      setMessages((m) => [
+        ...m.map((x, i) =>
+          i === index
+            ? { ...x, actionState: data.error ? 'pending' as const : kind === 'undo' ? 'undone' as const : 'done' as const }
+            : x
+        ),
+        {
+          role: 'assistant',
+          text: data.answer || data.error || 'That did not go through. Ask again for a fresh preview.',
+          undoToken: data.undo_token,
+          actionState: data.undo_token ? 'pending' : undefined,
+        },
+      ]);
+    } catch {
+      setMessages((m) => [
+        ...m.map((x, i) => (i === index ? { ...x, actionState: 'pending' as const } : x)),
+        { role: 'assistant', text: 'Network hiccup. Nothing was changed, try the button again.' },
       ]);
     } finally {
       setBusy(false);
@@ -89,7 +148,7 @@ export default function AskPage() {
         <div>
           <h1 className="text-lg font-bold leading-tight text-slate-900">Ask your receipts</h1>
           <p className="text-xs text-slate-500">
-            Totals are computed from your data, AI only phrases the answer.
+            Totals are computed from your data. Folder changes preview first, nothing moves without your confirm.
           </p>
         </div>
       </div>
@@ -149,6 +208,73 @@ export default function AskPage() {
                 {m.meta.period_label})
               </p>
             )}
+            {m.preview && (
+              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <p className="flex items-center gap-1.5 font-semibold text-slate-900">
+                  <FolderOpen className="h-4 w-4" /> {m.preview.title}
+                </p>
+                {m.preview.receipts.length > 0 && (
+                  <ul className="mt-2 space-y-1 text-xs text-slate-700">
+                    {m.preview.receipts.map((r, j) => (
+                      <li key={j} className="flex justify-between gap-2">
+                        <span className="min-w-0 truncate">
+                          {r.vendor} · {r.date}
+                          {r.from_folder ? ` · from ${r.from_folder}` : ' · unfiled'}
+                        </span>
+                        <span className="shrink-0 font-mono">${r.total.toFixed(2)}</span>
+                      </li>
+                    ))}
+                    {m.preview.more_receipts > 0 && (
+                      <li className="text-slate-500">…and {m.preview.more_receipts} more</li>
+                    )}
+                    <li className="flex justify-between border-t border-amber-200 pt-1 font-semibold">
+                      <span>{m.preview.receipt_count} receipts</span>
+                      <span className="font-mono">${m.preview.total.toFixed(2)}</span>
+                    </li>
+                  </ul>
+                )}
+                {m.preview.warnings.map((w, j) => (
+                  <p key={j} className="mt-1.5 text-xs text-amber-800">{w}</p>
+                ))}
+                {m.actionState === 'pending' && (
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      onClick={() => runAction(i, 'confirm')}
+                      disabled={busy}
+                      className="min-h-11 flex-1 rounded-full bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+                    >
+                      {m.preview.confirm_label}
+                    </button>
+                    <button
+                      onClick={() =>
+                        setMessages((all) =>
+                          all.map((x, j) => (j === i ? { ...x, actionState: 'cancelled' } : x))
+                        )
+                      }
+                      disabled={busy}
+                      className="min-h-11 rounded-full border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 disabled:opacity-40"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                {m.actionState === 'working' && <p className="mt-2 text-xs text-slate-500">Working…</p>}
+                {m.actionState === 'done' && <p className="mt-2 text-xs font-medium text-emerald-700">Done.</p>}
+                {m.actionState === 'cancelled' && (
+                  <p className="mt-2 text-xs text-slate-500">Cancelled, nothing changed.</p>
+                )}
+              </div>
+            )}
+            {m.undoToken && m.actionState === 'pending' && (
+              <button
+                onClick={() => runAction(i, 'undo')}
+                disabled={busy}
+                className="mt-2.5 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-40"
+              >
+                <Undo2 className="h-4 w-4" /> Undo
+              </button>
+            )}
+            {m.actionState === 'undone' && <p className="mt-2 text-xs text-slate-500">Undone.</p>}
           </div>
         ))}
         {busy && (
@@ -164,7 +290,7 @@ export default function AskPage() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && ask(input)}
-          placeholder="How much on gas in the last 6 months?"
+          placeholder="Ask, or: move Costco receipts to Groceries"
           className="min-h-12 flex-1 rounded-full border border-slate-200 bg-white px-4 py-3 text-base shadow-md outline-none focus:border-emerald-500"
         />
         <button
