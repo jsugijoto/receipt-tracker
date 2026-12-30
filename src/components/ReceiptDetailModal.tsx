@@ -10,6 +10,7 @@ import TagInput from '@/components/TagInput';
 import CollectionPicker from '@/components/CollectionPicker';
 import { fetchCollections, getReceiptCollectionId, type Collection } from '@/lib/collections';
 import ItemAssignment from '@/components/ItemAssignment';
+import ReceiptSplitPanel from '@/components/ReceiptSplitPanel';
 import {
   fetchMembers,
   saveSplits,
@@ -819,6 +820,22 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                   </div>
                 )}
               </div>
+
+              {/* Split this single receipt, folder or not */}
+              <ReceiptSplitPanel
+                receipt={receipt}
+                items={items}
+                onReceiptChange={(updated) => {
+                  setEditCollectionId(getReceiptCollectionId(updated));
+                  setPaidByMemberId(updated.paid_by_member_id || null);
+                  setItemAssignments(
+                    Array.isArray(updated.raw_ocr_json?.item_assignments)
+                      ? updated.raw_ocr_json.item_assignments
+                      : itemAssignments
+                  );
+                  onUpdated?.(updated);
+                }}
+              />
             </>
           ) : (
             /* EDIT MODE FORM */
@@ -952,6 +969,13 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                       onCollectionsChange?.(next);
                     }}
                   />
+                  {editCollectionId &&
+                    !collections.some((c) => c.id === editCollectionId) && (
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        This receipt has a split group but no folder. Pick a folder above to
+                        move it into one; leaving it as-is keeps the split.
+                      </p>
+                    )}
                 </div>
 
                 {editCollectionId && (

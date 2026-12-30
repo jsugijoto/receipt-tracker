@@ -11,7 +11,15 @@ export interface Collection {
   user_id: string;
   name: string;
   emoji?: string | null;
+  /** 'folder' = trip/project folder; 'single' = hidden split group
+   *  for one receipt, never shown in folder lists. */
+  kind?: 'folder' | 'single' | null;
+  single_receipt_id?: string | null;
   created_at: string;
+}
+
+export function isSingleSplitCollection(c: Collection | null | undefined): boolean {
+  return c?.kind === 'single';
 }
 
 export interface CollectionStats {
@@ -37,14 +45,54 @@ export function collectionStats(receipts: Receipt[], collectionId: string): Coll
   };
 }
 
-/** All folders for the signed-in user; [] if table not migrated yet. */
+/**
+ * All folders for the signed-in user; [] if table not migrated yet.
+ * Hidden single-receipt split groups are excluded (filtered client
+ * side so this also works before schema.sql section 13 adds `kind`).
+ */
 export async function fetchCollections(supabase: any): Promise<Collection[]> {
   const { data, error } = await supabase
     .from('collections')
     .select('*')
     .order('created_at', { ascending: true });
   if (error) return [];
-  return data || [];
+  return (data || []).filter((c: Collection) => !isSingleSplitCollection(c));
+}
+
+export async function fetchCollection(
+  supabase: any,
+  id: string
+): Promise<Collection | null> {
+  const { data, error } = await supabase
+    .from('collections')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (error) return null;
+  return data || null;
+}
+
+/**
+ * Split group for one receipt: its folder if it has one, else a
+ * hidden single-receipt collection created on the spot (owner member
+ * included, paid_by defaulted to the owner). Reuses all the folder
+ * members/splits/settlements/Venmo machinery without a folder.
+ */
+export async function ensureSingleReceiptCollection(
+  supabase: any,
+  receiptId: string
+): Promise<{ collection?: Collection; isSingle?: boolean; error?: string }> {
+  const { data, error } = await supabase.rpc('ensure_single_receipt_collection', {
+    p_receipt: receiptId,
+  });
+  if (error) {
+    return {
+      error: /function|schema cache|does not exist/i.test(error.message || '')
+        ? 'Splitting a single receipt needs the database update (schema.sql section 13).'
+        : error.message,
+    };
+  }
+  return { collection: data?.collection, isSingle: !!data?.is_single };
 }
 
 export async function createCollection(

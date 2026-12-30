@@ -506,3 +506,99 @@ END;
 $$;
 
 NOTIFY pgrst, 'reload schema';
+
+-- 13. Split a single receipt without a folder. Splitting reuses all
+-- the folder machinery (members/guests, splits, settlements, Venmo)
+-- via a hidden collection tied to just that receipt: kind='single',
+-- excluded from folder lists. Deleting the receipt cascades it away.
+-- Safe to re-run.
+ALTER TABLE public.collections
+  ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'folder';
+ALTER TABLE public.collections
+  ADD COLUMN IF NOT EXISTS single_receipt_id UUID
+    REFERENCES public.receipts(id) ON DELETE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE public.collections
+    ADD CONSTRAINT collections_kind_check CHECK (kind IN ('folder', 'single'));
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS collections_single_receipt_idx
+  ON public.collections (single_receipt_id)
+  WHERE single_receipt_id IS NOT NULL;
+
+-- Get or create the split group for one receipt. If the receipt is
+-- already in a folder, that folder is the split group (returned as
+-- is_single=false) and nothing changes. Otherwise a hidden single
+-- collection is created, the receipt owner becomes its owner member
+-- (Venmo username carried over from Settings), and the receipt is
+-- pointed at it with paid_by defaulting to the owner.
+CREATE OR REPLACE FUNCTION public.ensure_single_receipt_collection(
+  p_receipt UUID
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_receipt public.receipts;
+  v_collection public.collections;
+  v_member public.collection_members;
+  v_venmo TEXT;
+BEGIN
+  SELECT * INTO v_receipt FROM public.receipts WHERE id = p_receipt;
+  IF v_receipt.id IS NULL THEN
+    RAISE EXCEPTION 'Receipt not found';
+  END IF;
+  IF v_receipt.user_id IS DISTINCT FROM auth.uid()
+     AND NOT (v_receipt.collection_id IS NOT NULL
+              AND public.can_edit_collection(v_receipt.collection_id)) THEN
+    RAISE EXCEPTION 'Only the receipt owner can split it';
+  END IF;
+
+  IF v_receipt.collection_id IS NOT NULL THEN
+    SELECT * INTO v_collection FROM public.collections
+    WHERE id = v_receipt.collection_id;
+    RETURN jsonb_build_object(
+      'collection', to_jsonb(v_collection),
+      'is_single', coalesce(v_collection.kind, 'folder') = 'single'
+    );
+  END IF;
+
+  SELECT nullif(regexp_replace(
+           trim(coalesce(raw_user_meta_data ->> 'venmo_username', '')), '^@+', ''), '')
+    INTO v_venmo
+  FROM auth.users WHERE id = v_receipt.user_id;
+
+  BEGIN
+    INSERT INTO public.collections (user_id, name, kind, single_receipt_id)
+    VALUES (v_receipt.user_id,
+            'Split: ' || coalesce(nullif(trim(v_receipt.vendor_name), ''), 'receipt'),
+            'single', v_receipt.id)
+    RETURNING * INTO v_collection;
+  EXCEPTION WHEN unique_violation THEN
+    SELECT * INTO v_collection FROM public.collections
+    WHERE single_receipt_id = v_receipt.id;
+  END;
+
+  INSERT INTO public.collection_members
+    (collection_id, user_id, email, role, status, venmo_username)
+  SELECT v_collection.id, v_receipt.user_id, u.email, 'owner', 'accepted', v_venmo
+  FROM auth.users u WHERE u.id = v_receipt.user_id
+  ON CONFLICT (collection_id, lower(email)) WHERE email IS NOT NULL
+  DO UPDATE SET venmo_username =
+    coalesce(public.collection_members.venmo_username, EXCLUDED.venmo_username)
+  RETURNING * INTO v_member;
+
+  UPDATE public.receipts
+  SET collection_id = v_collection.id,
+      paid_by_member_id = coalesce(paid_by_member_id, v_member.id),
+      paid_by_email = coalesce(paid_by_email, v_member.email),
+      raw_ocr_json = coalesce(raw_ocr_json, '{}'::jsonb)
+        || jsonb_build_object('single_split_collection_id', v_collection.id)
+  WHERE id = v_receipt.id;
+
+  RETURN jsonb_build_object(
+    'collection', to_jsonb(v_collection),
+    'is_single', true,
+    'owner_member_id', v_member.id
+  );
+END;
+$$;
+
+NOTIFY pgrst, 'reload schema';
