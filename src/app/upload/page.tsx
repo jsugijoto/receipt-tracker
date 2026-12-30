@@ -376,7 +376,14 @@ export default function UploadPage() {
           notes: parsedData.notes || null,
           tags: tags.length > 0 ? tags : null,
           image_url: fileName,
-          raw_ocr_json: { ...parsedData, image_hash: imageHash },
+          // New uploads are scanned tip-aware, mark them so the
+          // reprocess banner never asks to redo them.
+          raw_ocr_json: {
+            ...parsedData,
+            image_hash: imageHash,
+            tip_aware: true,
+            tip_aware_at: new Date().toISOString(),
+          },
         });
 
       if (receiptError) throw receiptError;

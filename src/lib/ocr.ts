@@ -119,5 +119,8 @@ export async function extractReceipt(
   if (!parsedData.notes && parsedData.summary) {
     parsedData.notes = parsedData.summary;
   }
+  // Marker saved into raw_ocr_json at upload: this scan already
+  // separated tip from tax, so it never needs tip reprocessing.
+  parsedData.tip_aware = true;
   return parsedData;
 }

@@ -3,7 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError } from '@/lib/gemini';
 import { extractReceipt } from '@/lib/ocr';
-import { isRestaurantReceipt, isReprocessed } from '@/lib/restaurants';
+import { isRestaurantReceipt, needsTipReprocess } from '@/lib/restaurants';
 import { updateReceipt } from '@/lib/receipts';
 
 export const maxDuration = 300;
@@ -216,14 +216,15 @@ export async function POST(request: NextRequest) {
     const all = receipts || [];
     // Explicit ids are the user's selection from the dining list;
     // no ids means every restaurant receipt. Either way a stored
-    // image is required, and already-reprocessed receipts are skipped
+    // image is required, and receipts that don't need it (already
+    // reprocessed, or scanned tip-aware at upload) are skipped
     // unless force (re-run all) is set.
     const selected =
       Array.isArray(receiptIds) && receiptIds.length > 0
         ? all.filter((r: any) => receiptIds.includes(r.id))
         : all.filter((r: any) => isRestaurantReceipt(r));
     const queue = selected.filter(
-      (r: any) => r.image_url && (force || !isReprocessed(r))
+      (r: any) => r.image_url && (force || needsTipReprocess(r))
     );
     const skippedNoImage = selected.filter((r: any) => !r.image_url).length;
     const skippedDone = selected.length - queue.length - skippedNoImage;

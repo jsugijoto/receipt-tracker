@@ -38,3 +38,24 @@ export function isRestaurantReceipt(receipt: Receipt): boolean {
 export function isReprocessed(receipt: Receipt): boolean {
   return Boolean(receipt.raw_ocr_json?.reprocessed_at);
 }
+
+// Tip-aware OCR went live 2026-12-30 ~20:39 UTC. Every upload since
+// then already separates tip from tax at scan time, so those receipts
+// never need reprocessing — even ones saved before the explicit
+// tip_aware marker below existed.
+const TIP_AWARE_SINCE = '2026-12-30T20:40:00Z';
+
+/** Scanned with tip-aware OCR at upload time (no reprocess needed). */
+export function isTipAware(receipt: Receipt): boolean {
+  if (receipt.raw_ocr_json?.tip_aware) return true;
+  return Boolean(receipt.created_at && receipt.created_at >= TIP_AWARE_SINCE);
+}
+
+/**
+ * Pre-tip-fix dining receipt that still needs a re-read. Receipts whose
+ * last reprocess attempt failed stay pending so the banner keeps
+ * showing them for a retry.
+ */
+export function needsTipReprocess(receipt: Receipt): boolean {
+  return !isReprocessed(receipt) && !isTipAware(receipt);
+}

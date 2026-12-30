@@ -33,6 +33,7 @@ export interface OCRParsedResult {
   tax_amount?: number;
   tip_amount?: number;
   tip_inferred?: boolean;
+  tip_aware?: boolean;
   category: string;
   notes?: string;
   items: {

@@ -8,7 +8,7 @@ import { createClient } from '@/lib/supabase/client';
 import { Receipt } from '@/lib/types';
 import ReceiptCard from '@/components/ReceiptCard';
 import { duplicateReceiptIds } from '@/lib/duplicates';
-import { isRestaurantReceipt, isReprocessed } from '@/lib/restaurants';
+import { isRestaurantReceipt, isReprocessed, needsTipReprocess } from '@/lib/restaurants';
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
 import {
   Camera,
@@ -282,12 +282,15 @@ export default function DashboardPage() {
     }
   };
 
-  // Restaurant receipts that can be re-OCR'd from their stored image
-  // with tip-aware parsing. Already-reprocessed ones start unchecked.
+  // Only pre-tip-fix restaurant receipts need re-OCR. New uploads are
+  // scanned tip-aware already, and reprocessed ones are done; failed
+  // attempts stay pending so they can be retried. Banner hides itself
+  // once nothing is pending.
   const diningReceipts = receipts.filter((r) => isRestaurantReceipt(r));
-  const diningWithImage = diningReceipts.filter((r) => r.image_url);
-  const diningPending = diningWithImage.filter((r) => !isReprocessed(r));
-  const diningNoImage = diningReceipts.length - diningWithImage.length;
+  const diningPendingAll = diningReceipts.filter((r) => needsTipReprocess(r));
+  const diningWithImage = diningPendingAll.filter((r) => r.image_url);
+  const diningPending = diningWithImage;
+  const diningNoImage = diningPendingAll.length - diningWithImage.length;
   const selectedReprocessIds =
     reprocessSelection ?? diningPending.map((r) => r.id);
   const toggleReprocessId = (id: string) =>
@@ -526,9 +529,10 @@ export default function DashboardPage() {
                   </>
                 ) : (
                   <>
-                    {diningPending.length} dining receipt{diningPending.length === 1 ? '' : 's'} can be
-                    re-read from the stored photo with tip-aware OCR, so tips folded into tax get
-                    separated. Vendor, date, category, tags, and notes stay as you have them.
+                    {diningPending.length} older dining receipt{diningPending.length === 1 ? '' : 's'} from
+                    before tip-aware scanning can be re-read from the stored photo, so tips folded
+                    into tax get separated. New receipts already handle tips. Vendor, date,
+                    category, tags, and notes stay as you have them.
                     {diningNoImage > 0 && ` ${diningNoImage} dining receipt${diningNoImage === 1 ? ' has' : 's have'} no stored image and can't be reprocessed.`}
                   </>
                 )}
@@ -566,11 +570,8 @@ export default function DashboardPage() {
           {!isReprocessing && (
             <div className="mt-3">
               <div className="flex gap-2 text-[11px] font-semibold">
-                <button type="button" onClick={() => setReprocessSelection(diningWithImage.map((r) => r.id))} className="text-amber-800 underline">
-                  Select all dining ({diningWithImage.length})
-                </button>
                 <button type="button" onClick={() => setReprocessSelection(diningPending.map((r) => r.id))} className="text-amber-800 underline">
-                  Only not yet reprocessed ({diningPending.length})
+                  Select all pending ({diningPending.length})
                 </button>
                 <button type="button" onClick={() => setReprocessSelection([])} className="text-slate-500 underline">
                   None
@@ -588,9 +589,9 @@ export default function DashboardPage() {
                     <span className="font-medium truncate">{r.vendor_name}</span>
                     <span className="text-slate-400 font-mono tabular-nums flex-shrink-0">{r.transaction_date}</span>
                     <span className="ml-auto font-mono tabular-nums flex-shrink-0">${Number(r.total_amount).toFixed(2)}</span>
-                    {isReprocessed(r) && (
-                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-1.5 py-0.5 flex-shrink-0">
-                        reprocessed
+                    {r.raw_ocr_json?.reprocess_error && (
+                      <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-full px-1.5 py-0.5 flex-shrink-0">
+                        failed last try
                       </span>
                     )}
                   </label>
