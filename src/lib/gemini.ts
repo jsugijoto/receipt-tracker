@@ -16,7 +16,14 @@ export const GEMINI_FALLBACK_MODELS = (
     : DEFAULT_FALLBACKS
 ).filter((m) => m !== GEMINI_MODEL);
 
-export const GEMINI_MODEL_CHAIN = [GEMINI_MODEL, ...new Set(GEMINI_FALLBACK_MODELS)];
+// Free-plan only, hard rule: the chain may only contain models with a
+// known free tier. A GEMINI_MODEL / GEMINI_FALLBACK_MODELS override
+// naming anything else is dropped rather than risking paid usage.
+export const FREE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
+export const GEMINI_MODEL_CHAIN = [GEMINI_MODEL, ...new Set(GEMINI_FALLBACK_MODELS)].filter((m) =>
+  FREE_MODELS.includes(m)
+);
+if (GEMINI_MODEL_CHAIN.length === 0) GEMINI_MODEL_CHAIN.push(FREE_MODELS[0]);
 
 function errorText(error: any): string {
   return String(error?.message || error || '');

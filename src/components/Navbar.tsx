@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { Receipt, Camera, LogOut, LayoutDashboard, User, BarChart2, ShoppingBag, Settings } from 'lucide-react';
+import { Receipt, Camera, LogOut, LayoutDashboard, User, BarChart2, ShoppingBag, Settings, MessageCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 export default function Navbar() {
@@ -86,6 +86,18 @@ export default function Navbar() {
           </Link>
 
           <Link
+            href="/ask"
+            className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
+              pathname === '/ask'
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span className="hidden sm:inline">Ask</span>
+          </Link>
+
+          <Link
             href="/settings"
             className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/settings'
@@ -140,6 +152,15 @@ export default function Navbar() {
         ancestor the containing block for fixed descendants, which
         clipped/misplaced this bar. Five tabs so Snap sits dead center
         as a green circle inside the pill, the plain tabs are icon + label. */}
+{pathname !== '/ask' && (
+      <Link
+        href="/ask"
+        aria-label="Ask your receipts"
+        className="sm:hidden fixed right-4 bottom-[calc(env(safe-area-inset-bottom)+5.75rem)] z-40 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg active:bg-emerald-700"
+      >
+        <MessageCircle className="h-5 w-5" />
+      </Link>
+    )}
     <nav className="sm:hidden fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40">
         <div className="grid grid-cols-5 items-center rounded-full border border-slate-200 bg-[#faf6ec]/95 px-2 py-2 shadow-[0_10px_30px_rgb(90_74_40/0.22)] backdrop-blur-md">
           {[

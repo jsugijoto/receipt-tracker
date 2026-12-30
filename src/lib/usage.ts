@@ -96,3 +96,47 @@ export function makeUsageTracker(supabase: any, userId: string): UsageTracker {
     },
   };
 }
+
+// Remaining free requests today, shared across OCR / decode / chat
+// because every AI route logs to ai_usage with the same tracker.
+// "remaining" counts down to the 95% stop line, not the hard limit,
+// so the UI number is what the app will actually let you use.
+export interface QuotaStatus {
+  model: string;
+  used_today: number;
+  free_daily_limit: number;
+  stop_at: number;
+  remaining: number;
+}
+
+export async function getQuotaStatus(
+  supabase: any,
+  userId: string,
+  models: string[]
+): Promise<QuotaStatus[]> {
+  const out: QuotaStatus[] = [];
+  for (const model of models) {
+    let used = 0;
+    try {
+      const { count } = await supabase
+        .from('ai_usage')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('model', model)
+        .gte('created_at', pacificDayStart().toISOString());
+      used = count ?? 0;
+    } catch {
+      used = 0;
+    }
+    const limit = freeDailyLimit(model);
+    const stopAt = Math.floor(limit * QUOTA_STOP_FRACTION);
+    out.push({
+      model,
+      used_today: used,
+      free_daily_limit: limit,
+      stop_at: stopAt,
+      remaining: Math.max(0, stopAt - used),
+    });
+  }
+  return out;
+}
