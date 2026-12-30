@@ -27,6 +27,7 @@ export default function DashboardPage() {
 
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [activeReceipt, setActiveReceipt] = useState<Receipt | null>(null);
@@ -36,22 +37,55 @@ export default function DashboardPage() {
   // Fetch receipts for authenticated user
   const fetchReceipts = async () => {
     setLoading(true);
-    const { data: { user } } = await supabase.auth.getUser();
+    setLoadError(null);
 
-    if (!user) {
-      router.push('/login');
-      return;
+    // Don't spin forever if the backend is down or still waking up
+    const withTimeout = <T,>(promise: PromiseLike<T>) =>
+      Promise.race([
+        promise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Request timed out')), 15000)
+        ),
+      ]);
+
+    try {
+      const {
+        data: { user },
+        error: authError,
+      } = await withTimeout(supabase.auth.getUser());
+
+      // A missing session just means logged out; anything else is a backend problem
+      if (
+        authError &&
+        authError.name !== 'AuthSessionMissingError' &&
+        !/session missing/i.test(authError.message)
+      ) {
+        throw authError;
+      }
+
+      if (!user) {
+        router.push('/login');
+        return;
+      }
+
+      const { data, error } = await withTimeout(
+        supabase
+          .from('receipts')
+          .select('*')
+          .order('transaction_date', { ascending: false })
+      );
+
+      if (error) throw error;
+      if (data) setReceipts(data);
+    } catch (err: any) {
+      setLoadError(
+        err?.message
+          ? `Couldn't load your receipts (${err.message}). The backend may be down or still waking up — try again in a minute.`
+          : "Couldn't load your receipts. The backend may be down or still waking up — try again in a minute."
+      );
+    } finally {
+      setLoading(false);
     }
-
-    const { data, error } = await supabase
-      .from('receipts')
-      .select('*')
-      .order('transaction_date', { ascending: false });
-
-    if (!error && data) {
-      setReceipts(data);
-    }
-    setLoading(false);
   };
 
   useEffect(() => {
@@ -296,6 +330,20 @@ export default function DashboardPage() {
           <div className="py-20 text-center text-slate-400 flex flex-col items-center justify-center gap-2">
             <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
             <p className="text-sm">Loading your receipts...</p>
+          </div>
+        ) : loadError ? (
+          <div className="py-16 text-center bg-rose-50 rounded-3xl border border-dashed border-rose-300 p-8">
+            <h3 className="font-bold text-rose-800 text-base">Something went wrong</h3>
+            <p className="text-xs text-rose-600 mt-1 max-w-sm mx-auto">{loadError}</p>
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={fetchReceipts}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl shadow transition"
+              >
+                <span>Try Again</span>
+              </button>
+            </div>
           </div>
         ) : filteredReceipts.length === 0 ? (
           <div className="py-16 text-center bg-white rounded-3xl border border-dashed border-slate-300 p-8">
