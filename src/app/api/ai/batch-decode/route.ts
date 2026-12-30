@@ -143,6 +143,9 @@ for (const receipt of toProcess) {
       ai_decoded_at: new Date().toISOString(),
       ai_decode_run: runId || null,
       ai_decode_error: null,
+      ai_decode_attempts: 0,
+      ai_decode_dismissed: null,
+      decode_checked: true,
     };
 
     await supabase
@@ -172,6 +175,12 @@ for (const receipt of toProcess) {
           raw_ocr_json: {
             ...(receipt.raw_ocr_json || {}),
             ai_decode_error: { error: friendly, at: new Date().toISOString() },
+            ai_decode_attempted_at: new Date().toISOString(),
+            // Quota failures are retryable tomorrow, don't count them
+            // toward the stop-nagging cap.
+            ai_decode_attempts: /quota|rate limit/i.test(friendly)
+              ? receipt.raw_ocr_json?.ai_decode_attempts || 0
+              : (receipt.raw_ocr_json?.ai_decode_attempts || 0) + 1,
           },
         })
         .eq('id', receipt.id)

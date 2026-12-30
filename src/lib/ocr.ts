@@ -139,6 +139,7 @@ export async function extractReceipt(
     (it: any) =>
       looksLikeRegisterCode(it.item_description) || looksLikeRegisterCode(it.raw_description)
   );
+  if (items.length > 0 && !coded) parsedData.decode_checked = true;
   if (items.length > 0 && coded) {
     try {
       const decoded = await decodeItemsWithAi(

@@ -345,6 +345,18 @@ export default function DashboardPage() {
     startBatchDecode(queue, { force });
   };
 
+  const dismissDecode = async () => {
+    await Promise.all(
+      undecoded.map((r: any) =>
+        supabase
+          .from('receipts')
+          .update({ raw_ocr_json: { ...(r.raw_ocr_json || {}), ai_decode_dismissed: true } })
+          .eq('id', r.id)
+      )
+    );
+    await fetchReceipts(true);
+  };
+
   // Only pre-tip-fix restaurant receipts need re-OCR. New uploads are
   // scanned tip-aware already, and reprocessed ones are done; failed
   // attempts stay pending so they can be retried. Banner hides itself
@@ -546,6 +558,15 @@ export default function DashboardPage() {
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Decode All Past Receipts</span>
+            </button>
+          )}
+          {!isBatchDecoding && undecoded.length > 0 && (
+            <button
+              type="button"
+              onClick={dismissDecode}
+              className="flex-shrink-0 text-xs font-medium text-slate-500 underline"
+            >
+              Dismiss
             </button>
           )}
           {!isBatchDecoding && receipts.length > undecoded.length && (

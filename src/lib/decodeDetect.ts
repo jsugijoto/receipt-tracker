@@ -35,8 +35,22 @@ export function itemsNeedDecode(items: { item_description?: string }[] | null | 
 // A receipt needs (re)decoding if it was never decoded, or its stored
 // clarified names still look like register codes.
 export function receiptNeedsDecode(receipt: { raw_ocr_json?: any }): boolean {
-  const decoded = receipt.raw_ocr_json?.ai_decoded;
-  if (!decoded) return true;
+  const raw = receipt.raw_ocr_json || {};
+  if (raw.ai_decode_dismissed) return false;
+  // Repeated non-quota failures: stop nagging, Re-decode all still forces.
+  if ((raw.ai_decode_attempts || 0) >= 3 && raw.ai_decode_error) return false;
+  const decoded = raw.ai_decoded;
+  if (!decoded) {
+    // Plain-English receipts never get an ai_decoded marker (auto-decode
+    // only runs on coded names), so absence of the marker alone used to
+    // flag them forever. Only prompt when stored items actually look coded.
+    if (raw.decode_checked) return false;
+    const items = raw.items;
+    if (Array.isArray(items) && items.length > 0) {
+      return items.some((it: any) => looksLikeRegisterCode(it.item_description));
+    }
+    return true;
+  }
   const items = decoded.decoded_items;
   if (!Array.isArray(items) || items.length === 0) return false;
   return items.some((d: any) => looksLikeRegisterCode(d.clarified_name));
