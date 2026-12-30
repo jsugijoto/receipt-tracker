@@ -48,8 +48,10 @@ export interface Settlement {
   created_at: string;
 }
 
+import { nameFromEmail } from '@/lib/profile';
+
 export function memberLabel(m: CollectionMember): string {
-  return m.display_name || m.email || 'Member';
+  return m.display_name || nameFromEmail(m.email);
 }
 
 /** Member's Venmo username, column first, device fallback second. */

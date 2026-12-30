@@ -28,6 +28,7 @@ import {
   type ReceiptSplit,
   type Settlement,
 } from '@/lib/sharing';
+import { nameFromEmail } from '@/lib/profile';
 import { computeItemShares, type ItemAssignments } from '@/lib/itemSplit';
 import { venmoLink } from '@/lib/venmo';
 import ItemAssignment from '@/components/ItemAssignment';
@@ -692,8 +693,8 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
                       const to = members.find((m) => m.id === s.to_member_id);
                       return (
                         <p key={s.id} className="text-xs text-slate-500">
-                          {from ? memberLabel(from) : s.from_email || '?'} paid{' '}
-                          {to ? memberLabel(to) : s.to_email || '?'}{' '}
+                          {from ? memberLabel(from) : nameFromEmail(s.from_email)} paid{' '}
+                          {to ? memberLabel(to) : nameFromEmail(s.to_email)}{' '}
                           <span className="font-mono tabular-nums font-semibold text-slate-700">
                             ${Number(s.amount).toFixed(2)}
                           </span>{' '}

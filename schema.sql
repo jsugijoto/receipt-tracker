@@ -602,3 +602,45 @@ END;
 $$;
 
 NOTIFY pgrst, 'reload schema';
+
+-- 14. Profile display names, shown instead of email in folder
+-- members, paid-by, splits and balances. Safe to re-run.
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email TEXT,
+  display_name TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users manage own profile" ON public.profiles;
+CREATE POLICY "Users manage own profile" ON public.profiles
+  FOR ALL USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+DROP POLICY IF EXISTS "Folder members view profiles" ON public.profiles;
+CREATE POLICY "Folder members view profiles" ON public.profiles
+  FOR SELECT USING (
+    EXISTS (SELECT 1 FROM public.collection_members m
+            WHERE m.user_id = public.profiles.id
+              AND public.is_collection_member(m.collection_id))
+  );
+
+-- Backfill Jonathan, and stamp member rows from profiles/metadata.
+INSERT INTO public.profiles (id, email, display_name)
+SELECT id, email,
+       coalesce(nullif(trim(raw_user_meta_data ->> 'display_name'), ''),
+                CASE WHEN lower(email) IN ('j2sugijoto@gmail.com','jonathan.sugijoto@gmail.com')
+                          OR lower(email) LIKE '%sugijoto%' THEN 'Jonathan' END)
+FROM auth.users
+ON CONFLICT (id) DO UPDATE
+  SET email = EXCLUDED.email,
+      display_name = coalesce(public.profiles.display_name, EXCLUDED.display_name),
+      updated_at = now();
+
+UPDATE public.collection_members m
+SET display_name = p.display_name
+FROM public.profiles p
+WHERE p.display_name IS NOT NULL
+  AND (m.user_id = p.id OR lower(coalesce(m.email,'')) = lower(coalesce(p.email,'')))
+  AND coalesce(m.display_name, '') <> p.display_name;
+
+NOTIFY pgrst, 'reload schema';

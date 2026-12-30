@@ -9,6 +9,7 @@ import { displayTip } from '@/lib/tip';
 import { getReceiptTags } from '@/lib/receipts';
 import { freeDailyLimit, pacificDayStart, pacificMonthStart } from '@/lib/usage';
 import { normalizeVenmoUsername } from '@/lib/venmo';
+import { resolveDisplayName, saveDisplayName, syncMyDisplayName } from '@/lib/profile';
 
 const QUOTA_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
 import {
@@ -45,6 +46,10 @@ export default function SettingsPage() {
   const [venmo, setVenmo] = useState('');
   const [venmoSaved, setVenmoSaved] = useState<string | null>(null);
   const [venmoBusy, setVenmoBusy] = useState(false);
+  const [displayName, setDisplayName] = useState('');
+  const [nameSaved, setNameSaved] = useState<string | null>(null);
+  const [nameBusy, setNameBusy] = useState(false);
+  const [authUser, setAuthUser] = useState<any>(null);
 
   useEffect(() => {
     (async () => {
@@ -58,6 +63,9 @@ export default function SettingsPage() {
       setEmail(user.email ?? null);
       setUserId(user.id);
       setVenmo(user.user_metadata?.venmo_username || '');
+      setAuthUser(user);
+      setDisplayName(resolveDisplayName(user));
+      syncMyDisplayName(supabase, user).then(setDisplayName).catch(() => null);
       const { data } = await supabase
         .from('receipts')
         .select('*')
@@ -126,6 +134,19 @@ export default function SettingsPage() {
     setVenmoSaved(error ? error.message : clean ? `Saved @${clean}` : 'Cleared.');
   };
 
+  const saveName = async () => {
+    if (!authUser) return;
+    setNameBusy(true);
+    setNameSaved(null);
+    const res = await saveDisplayName(supabase, authUser, displayName);
+    setNameBusy(false);
+    if (res.error) setNameSaved(res.error);
+    else {
+      setDisplayName(res.name);
+      setNameSaved(`Saved. You show as ${res.name} in folders and splits.`);
+    }
+  };
+
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     router.push('/login');
@@ -188,7 +209,8 @@ export default function SettingsPage() {
             <User className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-900">{email ?? 'Signed in'}</p>
+            <p className="truncate text-sm font-semibold text-slate-900">{displayName || email || 'Signed in'}</p>
+            <p className="truncate text-xs text-slate-400">{email}</p>
             <p className="text-xs text-slate-500">
               {loading ? 'Loading receipts…' : `${receipts.length} receipts · ${fmt(total)} tracked`}
             </p>
@@ -197,6 +219,34 @@ export default function SettingsPage() {
         <button onClick={handleSignOut} className={`${rowBtn} mt-3 text-rose-600 hover:bg-rose-50`}>
           <LogOut className="h-4 w-4" /> Sign out
         </button>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <User className="h-4 w-4 text-emerald-700" /> Display name
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          Shown instead of your email in folder members, paid-by, splits and balances.
+        </p>
+        <div className="mt-3 flex gap-2">
+          <input
+            type="text"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && saveName()}
+            placeholder="Jonathan"
+            autoComplete="name"
+            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
+          />
+          <button
+            onClick={saveName}
+            disabled={nameBusy || !displayName.trim()}
+            className="flex-shrink-0 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+          >
+            {nameBusy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+        {nameSaved && <p className="mt-2 text-xs text-slate-500">{nameSaved}</p>}
       </section>
 
       <section className={`${card} mt-4`}>

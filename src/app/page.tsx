@@ -12,6 +12,7 @@ import { isRestaurantReceipt, isReprocessed, needsTipReprocess } from '@/lib/res
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
 import SharedFolderPanel from '@/components/SharedFolderPanel';
 import { acceptPendingInvites } from '@/lib/sharing';
+import { syncMyDisplayName } from '@/lib/profile';
 import { updateReceipt } from '@/lib/receipts';
 import {
   fetchCollections,
@@ -130,6 +131,7 @@ export default function DashboardPage() {
       if (error) throw error;
       if (data) setReceipts(data);
       await acceptPendingInvites(supabase);
+      syncMyDisplayName(supabase, user).catch(() => null);
       fetchCollections(supabase).then(setCollections);
     } catch (err: any) {
       setLoadError(
