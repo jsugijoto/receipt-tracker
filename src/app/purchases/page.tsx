@@ -75,6 +75,7 @@ export default function PurchasesPage() {
   const [showFilters, setShowFilters] = useState(false);
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
+  const [visibleCount, setVisibleCount] = useState(80);
 
   useEffect(() => {
     const load = async () => {
@@ -418,7 +419,7 @@ export default function PurchasesPage() {
         </div>
       ) : (
         <div className="space-y-2">
-          {filteredItems.map((item) => {
+          {filteredItems.slice(0, visibleCount).map((item) => {
             const displayName =
               viewMode === 'clarified' && item.ai_clarified_name
                 ? item.ai_clarified_name
@@ -504,6 +505,15 @@ export default function PurchasesPage() {
               </div>
             );
           })}
+          {filteredItems.length > visibleCount && (
+            <button
+              type="button"
+              onClick={() => setVisibleCount((c) => c + 80)}
+              className="w-full py-3 text-xs font-bold text-emerald-700 bg-white border border-slate-200 rounded-2xl hover:border-emerald-300"
+            >
+              Show more ({filteredItems.length - visibleCount} more)
+            </button>
+          )}
         </div>
       )}
     </div>

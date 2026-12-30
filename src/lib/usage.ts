@@ -71,17 +71,33 @@ export interface UsageTracker {
   log(model: string, label: string, ok: boolean): Promise<void>;
 }
 
+// Gemini free limits are per Google project, shared by every user of
+// this app, so the count must be global, not per user. The RPC
+// (schema.sql section 15) counts all users without exposing rows;
+// fall back to the caller's own rows if it isn't installed yet.
+async function globalUsedToday(supabase: any, userId: string, model: string): Promise<number> {
+  const since = pacificDayStart().toISOString();
+  try {
+    const { data, error } = await supabase.rpc('ai_usage_today', {
+      p_model: model,
+      p_since: since,
+    });
+    if (!error && typeof data === 'number') return data;
+  } catch {}
+  const { count } = await supabase
+    .from('ai_usage')
+    .select('*', { count: 'exact', head: true })
+    .eq('user_id', userId)
+    .eq('model', model)
+    .gte('created_at', since);
+  return count ?? 0;
+}
+
 export function makeUsageTracker(supabase: any, userId: string): UsageTracker {
   return {
     async isExhausted(model) {
       try {
-        const { count, error } = await supabase
-          .from('ai_usage')
-          .select('*', { count: 'exact', head: true })
-          .eq('user_id', userId)
-          .eq('model', model)
-          .gte('created_at', pacificDayStart().toISOString());
-        if (error || count == null) return false; // table missing: fail open
+        const count = await globalUsedToday(supabase, userId, model);
         return count >= Math.floor(freeDailyLimit(model) * QUOTA_STOP_FRACTION);
       } catch {
         return false;
@@ -118,13 +134,7 @@ export async function getQuotaStatus(
   for (const model of models) {
     let used = 0;
     try {
-      const { count } = await supabase
-        .from('ai_usage')
-        .select('*', { count: 'exact', head: true })
-        .eq('user_id', userId)
-        .eq('model', model)
-        .gte('created_at', pacificDayStart().toISOString());
-      used = count ?? 0;
+      used = await globalUsedToday(supabase, userId, model);
     } catch {
       used = 0;
     }

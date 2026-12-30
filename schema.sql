@@ -644,3 +644,26 @@ WHERE p.display_name IS NOT NULL
   AND coalesce(m.display_name, '') <> p.display_name;
 
 NOTIFY pgrst, 'reload schema';
+
+-- 15. Shared AI quota + list indexes. Gemini free limits are per
+-- Google project, so with friends/family on the app the daily count
+-- has to cover every user, not just the caller. This RPC returns
+-- only the count, no rows. Safe to re-run.
+CREATE OR REPLACE FUNCTION public.ai_usage_today(p_model TEXT, p_since TIMESTAMPTZ)
+RETURNS INTEGER
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT count(*)::int FROM public.ai_usage
+  WHERE model = p_model AND created_at >= p_since;
+$$;
+REVOKE ALL ON FUNCTION public.ai_usage_today(TEXT, TIMESTAMPTZ) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.ai_usage_today(TEXT, TIMESTAMPTZ) TO authenticated;
+
+CREATE INDEX IF NOT EXISTS ai_usage_model_created_idx
+  ON public.ai_usage (model, created_at DESC);
+CREATE INDEX IF NOT EXISTS receipts_user_date_idx
+  ON public.receipts (user_id, transaction_date DESC);
+
+NOTIFY pgrst, 'reload schema';

@@ -79,6 +79,8 @@ export default function DashboardPage() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkMessage, setBulkMessage] = useState<string | null>(null);
   const [bulkNewFolder, setBulkNewFolder] = useState('');
+  // Render cap: stats/filters use all receipts, the DOM only gets a page.
+  const [visibleCount, setVisibleCount] = useState(60);
   const reprocessCancelRef = useRef(false);
 
   // Fetch receipts for authenticated user
@@ -141,6 +143,10 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchReceipts();
   }, []);
+
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [searchQuery, selectedCategory, selectedCollection, showDuplicatesOnly]);
 
   const duplicateIds = useMemo(() => duplicateReceiptIds(receipts), [receipts]);
 
@@ -1017,7 +1023,7 @@ export default function DashboardPage() {
           </div>
         ) : (
           <div className="space-y-2.5">
-            {filteredReceipts.map((receipt) => (
+            {filteredReceipts.slice(0, visibleCount).map((receipt) => (
               <ReceiptCard
                 key={receipt.id}
                 receipt={receipt}
@@ -1030,6 +1036,15 @@ export default function DashboardPage() {
                 }
               />
             ))}
+            {filteredReceipts.length > visibleCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + 60)}
+                className="w-full py-3 text-xs font-bold text-emerald-700 bg-white border border-slate-200 rounded-2xl hover:border-emerald-300"
+              >
+                Show more ({filteredReceipts.length - visibleCount} more)
+              </button>
+            )}
           </div>
         )}
       </div>

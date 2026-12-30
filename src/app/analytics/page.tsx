@@ -131,6 +131,7 @@ export default function AnalyticsPage() {
   const [maxAmount, setMaxAmount] = useState<string>('');
   const [showFilters, setShowFilters] = useState(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
+  const [visibleCount, setVisibleCount] = useState(60);
 
   // View state
   const [chartView, setChartView] = useState<ChartViewMode>('months');
@@ -1555,7 +1556,7 @@ export default function AnalyticsPage() {
                 </div>
 
                 <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                  {filteredReceipts.map((r) => (
+                  {filteredReceipts.slice(0, visibleCount).map((r) => (
                     <div
                       key={r.id}
                       onClick={() => setActiveReceipt(r)}
@@ -1598,6 +1599,15 @@ export default function AnalyticsPage() {
                       </div>
                     </div>
                   ))}
+                  {filteredReceipts.length > visibleCount && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((c) => c + 60)}
+                      className="w-full py-2.5 text-xs font-bold text-emerald-700 bg-white border border-slate-200 rounded-xl hover:border-emerald-300"
+                    >
+                      Show more ({filteredReceipts.length - visibleCount} more)
+                    </button>
+                  )}
                 </div>
               </div>
 
