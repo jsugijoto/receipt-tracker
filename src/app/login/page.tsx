@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { Receipt, Mail, Lock, ArrowRight, Loader2, ScanFace } from 'lucide-react';
+import { Receipt, Mail, Lock, ArrowRight, Loader2, ScanFace, Briefcase, User } from 'lucide-react';
+import { SavedAccount, listSavedAccounts, saveSessionToVault, switchAndReload } from '@/lib/accounts';
 import { friendlyPasskeyError, passkeySupported } from '@/lib/passkey';
 
 export default function LoginPage() {
@@ -18,6 +19,42 @@ export default function LoginPage() {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [magicBusy, setMagicBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState('');
+  const [saved, setSaved] = useState<SavedAccount[]>([]);
+  const [switchBusy, setSwitchBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const isAdding = params.get('add') === '1';
+    setAdding(isAdding);
+    const accounts = listSavedAccounts();
+    setSaved(accounts);
+    // Default the new account to whichever label is not taken yet.
+    setLabel(
+      accounts.some((a) => a.label.toLowerCase() === 'personal') &&
+        !accounts.some((a) => a.label.toLowerCase() === 'business')
+        ? 'Business'
+        : 'Personal'
+    );
+  }, []);
+
+  // If Face ID picks an already-saved account, keep its label.
+  const capture = (session: any) => {
+    const already = listSavedAccounts().some((a) => a.userId === session?.user?.id);
+    saveSessionToVault(session, adding && !already ? label : undefined);
+  };
+
+  const quickSwitch = async (account: SavedAccount) => {
+    setErrorMsg(null);
+    setSwitchBusy(account.userId);
+    try {
+      await switchAndReload(supabase, account.userId);
+    } catch (err: any) {
+      setSwitchBusy(null);
+      setErrorMsg(err?.message || 'Could not switch. Sign in below to re-save this account.');
+    }
+  };
 
   // Discoverable credential: no email/username entry, Face ID picks
   // the account from the passkey stored on this device.
@@ -33,6 +70,7 @@ export default function LoginPage() {
       const { data, error } = await supabase.auth.signInWithPasskey();
       if (error) throw error;
       if (!data.session) throw new Error('No session returned.');
+      capture(data.session);
       router.push('/');
       router.refresh();
     } catch (err: any) {
@@ -78,17 +116,19 @@ export default function LoginPage() {
         });
         if (error) throw error;
         if (data.session) {
+          capture(data.session);
           router.push('/');
           router.refresh();
         } else {
           setSuccessMsg('Check your email for the confirmation link to activate your account!');
         }
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
+        const { data, error } = await supabase.auth.signInWithPassword({
           email,
           password,
         });
         if (error) throw error;
+        if (data.session) capture(data.session);
         router.push('/');
         router.refresh();
       }
@@ -108,12 +148,14 @@ export default function LoginPage() {
             <Receipt className="w-8 h-8" />
           </div>
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">
-            {isSignUp ? 'Create your account' : 'Welcome back'}
+            {adding ? 'Add another account' : isSignUp ? 'Create your account' : 'Welcome back'}
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            {isSignUp
-              ? 'Start tracking your shopping receipts with AI'
-              : 'Sign in to access your receipts and expense dashboard'}
+            {adding
+              ? 'Sign in to the other account once. Both stay saved on this device, switch from the header with no password.'
+              : isSignUp
+                ? 'Start tracking your shopping receipts with AI'
+                : 'Sign in to access your receipts and expense dashboard'}
           </p>
         </div>
 
@@ -126,6 +168,68 @@ export default function LoginPage() {
         {successMsg && (
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
             {successMsg}
+          </div>
+        )}
+
+        {saved.length > 0 && !isSignUp && (
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Saved on this device
+            </p>
+            {saved.map((account) => (
+              <button
+                key={account.userId}
+                type="button"
+                onClick={() => quickSwitch(account)}
+                disabled={switchBusy !== null}
+                className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left transition hover:bg-slate-100 disabled:opacity-60"
+              >
+                {account.label.toLowerCase().includes('business') ? (
+                  <Briefcase className="h-4 w-4 flex-shrink-0 text-amber-700" />
+                ) : (
+                  <User className="h-4 w-4 flex-shrink-0 text-emerald-700" />
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-semibold text-slate-900">{account.label}</span>
+                  <span className="block truncate text-xs text-slate-400">{account.email}</span>
+                </span>
+                {switchBusy === account.userId && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {adding && !isSignUp && (
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-700">
+              Label for this account
+            </label>
+            <div className="mb-2 grid grid-cols-2 gap-2">
+              {['Personal', 'Business'].map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => setLabel(option)}
+                  className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-semibold transition ${
+                    label === option
+                      ? option === 'Business'
+                        ? 'border-amber-300 bg-amber-50 text-amber-900'
+                        : 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                  }`}
+                >
+                  {option === 'Business' ? <Briefcase className="h-4 w-4" /> : <User className="h-4 w-4" />}
+                  {option}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Or type your own label"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+            />
           </div>
         )}
 

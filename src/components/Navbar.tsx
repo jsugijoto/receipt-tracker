@@ -1,37 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
-import { Receipt, Camera, LogOut, LayoutDashboard, User, BarChart2, ShoppingBag, Settings, MessageCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
+import { Receipt, Camera, LayoutDashboard, BarChart2, ShoppingBag, Settings, MessageCircle } from 'lucide-react';
+import AccountSwitcher from '@/components/AccountSwitcher';
 
 export default function Navbar() {
   const pathname = usePathname();
-  const router = useRouter();
-  const supabase = createClient();
-  const [userEmail, setUserEmail] = useState<string | null>(null);
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
-      setUserEmail(data?.user?.email ?? null);
-    });
-
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUserEmail(session?.user?.email ?? null);
-    });
-
-    return () => {
-      authListener.subscription.unsubscribe();
-    };
-  }, [supabase]);
-
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    router.push('/login');
-    router.refresh();
-  };
-
   // Hide navbar on login page
   if (pathname === '/login') return null;
 
@@ -117,33 +92,14 @@ export default function Navbar() {
             <span>Snap Receipt</span>
           </Link>
 
-          {userEmail && (
-            <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
-              <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-500 max-w-[160px] truncate" title={userEmail}>
-                <User className="w-3.5 h-3.5 flex-shrink-0" />
-                <span className="truncate">{userEmail}</span>
-              </div>
-              <button
-                onClick={handleSignOut}
-                className="p-2.5 min-h-11 min-w-11 flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition"
-                title="Sign Out"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+          <div className="pl-2 border-l border-slate-200">
+            <AccountSwitcher />
+          </div>
         </div>
 
-        {userEmail && (
-          <button
-            onClick={handleSignOut}
-            className="sm:hidden p-2.5 min-h-11 min-w-11 flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition"
-            title="Sign Out"
-            aria-label="Sign Out"
-          >
-            <LogOut className="w-5 h-5" />
-          </button>
-        )}
+        <div className="sm:hidden">
+          <AccountSwitcher compact />
+        </div>
       </div>
     </header>
 

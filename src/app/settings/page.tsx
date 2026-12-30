@@ -13,6 +13,16 @@ import { resolveDisplayName, saveDisplayName, syncMyDisplayName } from '@/lib/pr
 import { useBatchDecode, confirmDecode } from '@/lib/useBatchDecode';
 import { receiptNeedsDecode } from '@/lib/decodeDetect';
 import { friendlyPasskeyError, passkeySupported } from '@/lib/passkey';
+import {
+  ACCOUNTS_CHANGED_EVENT,
+  SavedAccount,
+  captureCurrentAccount,
+  listSavedAccounts,
+  setAccountLabel,
+  signOutAccount,
+  signOutAllAccounts,
+  switchAndReload,
+} from '@/lib/accounts';
 
 const QUOTA_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
 import {
@@ -31,6 +41,10 @@ import {
   AlertTriangle,
   ScanFace,
   Trash2,
+  Briefcase,
+  Plus,
+  Check,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 function fmt(n: number): string {
@@ -58,6 +72,60 @@ export default function SettingsPage() {
   const [passkeys, setPasskeys] = useState<any[] | null>(null);
   const [passkeyMsg, setPasskeyMsg] = useState<string | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
+  const [labelDrafts, setLabelDrafts] = useState<Record<string, string>>({});
+  const [accountBusy, setAccountBusy] = useState<string | null>(null);
+  const [accountMsg, setAccountMsg] = useState<string | null>(null);
+
+  const refreshAccounts = () => {
+    const accounts = listSavedAccounts();
+    setSavedAccounts(accounts);
+    setLabelDrafts(Object.fromEntries(accounts.map((a) => [a.userId, a.label])));
+  };
+
+  useEffect(() => {
+    captureCurrentAccount(supabase).catch(() => null).finally(refreshAccounts);
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, refreshAccounts);
+    return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, refreshAccounts);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const switchAccount = async (account: SavedAccount) => {
+    setAccountBusy(account.userId);
+    setAccountMsg(null);
+    try {
+      await switchAndReload(supabase, account.userId);
+    } catch (err: any) {
+      setAccountBusy(null);
+      setAccountMsg(err?.message || 'Could not switch accounts.');
+    }
+  };
+
+  const addAccount = async () => {
+    await captureCurrentAccount(supabase).catch(() => null);
+    router.push('/login?add=1');
+  };
+
+  const signOutOne = async (account: SavedAccount) => {
+    if (!window.confirm(`Sign out of ${account.label} (${account.email}) on this device?`)) return;
+    setAccountBusy(account.userId);
+    const dest = await signOutAccount(supabase, account.userId);
+    if (dest === 'login') {
+      router.push('/login');
+      router.refresh();
+    } else {
+      setAccountBusy(null);
+      refreshAccounts();
+    }
+  };
+
+  const signOutAll = async () => {
+    if (!window.confirm('Sign out of all saved accounts on this device?')) return;
+    setAccountBusy('all');
+    await signOutAllAccounts(supabase);
+    router.push('/login');
+    router.refresh();
+  };
 
   const loadPasskeys = async () => {
     try {
@@ -202,7 +270,13 @@ export default function SettingsPage() {
   };
 
   const handleSignOut = async () => {
-    await supabase.auth.signOut();
+    // Sign out of this account only; if another is saved, switch to it.
+    if (userId) {
+      const dest = await signOutAccount(supabase, userId);
+      if (dest !== 'login') return;
+    } else {
+      await signOutAllAccounts(supabase);
+    }
     router.push('/login');
     router.refresh();
   };
@@ -284,8 +358,111 @@ export default function SettingsPage() {
           </div>
         </div>
         <button onClick={handleSignOut} className={`${rowBtn} mt-3 text-rose-600 hover:bg-rose-50`}>
-          <LogOut className="h-4 w-4" /> Sign out
+          <LogOut className="h-4 w-4" /> Sign out of this account
+          {savedAccounts.length > 1 ? ' (switches to the other)' : ''}
         </button>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <ArrowLeftRight className="h-4 w-4 text-emerald-700" /> Accounts on this device
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          Save your Personal and Business accounts here and switch from the header pill, no
+          password each time. Add the other account once below (Face ID works if that account
+          has a passkey registered while it was active). Labels are editable.
+        </p>
+        <div className="mt-3 space-y-2">
+          {savedAccounts.map((account) => {
+            const isActive = account.userId === userId;
+            const isBusiness = account.label.toLowerCase().includes('business');
+            return (
+              <div
+                key={account.userId}
+                className={`rounded-xl border px-3 py-2.5 ${
+                  isActive ? 'border-emerald-200 bg-emerald-50/60' : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full ${
+                      isBusiness ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {isBusiness ? <Briefcase className="h-4 w-4" /> : <User className="h-4 w-4" />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5 truncate text-sm font-semibold text-slate-900">
+                      {account.label}
+                      {isActive && (
+                        <span className="flex-shrink-0 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          ACTIVE
+                        </span>
+                      )}
+                    </span>
+                    <span className="block truncate text-xs text-slate-400">{account.email}</span>
+                  </span>
+                  {!isActive && (
+                    <button
+                      onClick={() => switchAccount(account)}
+                      disabled={accountBusy !== null}
+                      className="flex-shrink-0 rounded-xl bg-emerald-700 px-3 py-2 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+                    >
+                      {accountBusy === account.userId ? 'Switching…' : 'Switch'}
+                    </button>
+                  )}
+                  {isActive && <Check className="h-4 w-4 flex-shrink-0 text-emerald-600" />}
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    type="text"
+                    value={labelDrafts[account.userId] ?? account.label}
+                    onChange={(e) =>
+                      setLabelDrafts((d) => ({ ...d, [account.userId]: e.target.value }))
+                    }
+                    onBlur={() => {
+                      const draft = (labelDrafts[account.userId] || '').trim();
+                      if (draft && draft !== account.label) setAccountLabel(account.userId, draft);
+                    }}
+                    onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+                    placeholder="Personal / Business"
+                    aria-label={`Label for ${account.email}`}
+                    className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
+                  />
+                  <button
+                    onClick={() => signOutOne(account)}
+                    disabled={accountBusy !== null}
+                    className="flex-shrink-0 rounded-xl px-3 py-2 text-sm font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                  >
+                    Sign out
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          {savedAccounts.length === 0 && (
+            <p className="text-xs text-slate-500">No saved accounts yet.</p>
+          )}
+        </div>
+        <button onClick={addAccount} disabled={accountBusy !== null} className={`${rowBtn} mt-2`}>
+          <Plus className="h-4 w-4 text-emerald-700" /> Add another account
+        </button>
+        {savedAccounts.length > 1 && (
+          <button
+            onClick={signOutAll}
+            disabled={accountBusy !== null}
+            className={`${rowBtn} text-rose-600 hover:bg-rose-50`}
+          >
+            <LogOut className="h-4 w-4" /> Sign out of all accounts
+          </button>
+        )}
+        {accountMsg && <p className="mt-2 text-xs leading-relaxed text-rose-600">{accountMsg}</p>}
+        <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+          Saved sign-ins live in this browser&apos;s local storage, the same JS-readable storage
+          the active session already uses here. Only save accounts on your own device, and sign
+          out of all accounts on a shared one. Switching reloads the app so the other
+          account&apos;s data is fully cleared from memory.
+        </p>
       </section>
 
       <section className={`${card} mt-4`}>
