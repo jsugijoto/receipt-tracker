@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { Receipt, Mail, Lock, ArrowRight, Loader2 } from 'lucide-react';
+import { Receipt, Mail, Lock, ArrowRight, Loader2, ScanFace } from 'lucide-react';
+import { friendlyPasskeyError, passkeySupported } from '@/lib/passkey';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -15,6 +16,53 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [magicBusy, setMagicBusy] = useState(false);
+
+  // Discoverable credential: no email/username entry, Face ID picks
+  // the account from the passkey stored on this device.
+  const handlePasskey = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (!passkeySupported()) {
+      setErrorMsg('This browser does not support passkeys. Use Safari/Chrome, or sign in with your password.');
+      return;
+    }
+    setPasskeyBusy(true);
+    try {
+      const { data, error } = await supabase.auth.signInWithPasskey();
+      if (error) throw error;
+      if (!data.session) throw new Error('No session returned.');
+      router.push('/');
+      router.refresh();
+    } catch (err: any) {
+      setErrorMsg(friendlyPasskeyError(err));
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const handleMagicLink = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (!email.trim()) {
+      setErrorMsg('Enter your email first, then tap Email me a sign-in link.');
+      return;
+    }
+    setMagicBusy(true);
+    try {
+      const { error } = await supabase.auth.signInWithOtp({
+        email: email.trim(),
+        options: { emailRedirectTo: `${window.location.origin}/` },
+      });
+      if (error) throw error;
+      setSuccessMsg('Check your email for the sign-in link.');
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not send the sign-in link.');
+    } finally {
+      setMagicBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,6 +129,26 @@ export default function LoginPage() {
           </div>
         )}
 
+        {!isSignUp && (
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handlePasskey}
+              disabled={passkeyBusy || loading}
+              className="w-full py-3.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl shadow-md transition flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {passkeyBusy ? <Loader2 className="w-5 h-5 animate-spin" /> : <ScanFace className="w-5 h-5" />}
+              <span>Sign in with Face ID</span>
+            </button>
+            <p className="text-center text-xs text-slate-400">
+              No email or password. First time? Sign in below once, then add Face ID in Settings.
+            </p>
+            <div className="flex items-center gap-3 text-xs text-slate-400">
+              <span className="h-px flex-1 bg-slate-200" /> or with password <span className="h-px flex-1 bg-slate-200" />
+            </div>
+          </div>
+        )}
+
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -139,6 +207,16 @@ export default function LoginPage() {
               </>
             )}
           </button>
+          {!isSignUp && (
+            <button
+              type="button"
+              onClick={handleMagicLink}
+              disabled={magicBusy || loading}
+              className="w-full py-2.5 px-4 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 rounded-xl transition disabled:opacity-60"
+            >
+              {magicBusy ? 'Sending link…' : 'Email me a sign-in link instead'}
+            </button>
+          )}
         </form>
 
         {/* Toggle Login / Signup */}

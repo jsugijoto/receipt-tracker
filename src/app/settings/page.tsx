@@ -12,6 +12,7 @@ import { normalizeVenmoUsername } from '@/lib/venmo';
 import { resolveDisplayName, saveDisplayName, syncMyDisplayName } from '@/lib/profile';
 import { useBatchDecode, confirmDecode } from '@/lib/useBatchDecode';
 import { receiptNeedsDecode } from '@/lib/decodeDetect';
+import { friendlyPasskeyError, passkeySupported } from '@/lib/passkey';
 
 const QUOTA_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
 import {
@@ -28,6 +29,8 @@ import {
   Loader2,
   CheckCircle2,
   AlertTriangle,
+  ScanFace,
+  Trash2,
 } from 'lucide-react';
 
 function fmt(n: number): string {
@@ -52,6 +55,54 @@ export default function SettingsPage() {
   const [nameSaved, setNameSaved] = useState<string | null>(null);
   const [nameBusy, setNameBusy] = useState(false);
   const [authUser, setAuthUser] = useState<any>(null);
+  const [passkeys, setPasskeys] = useState<any[] | null>(null);
+  const [passkeyMsg, setPasskeyMsg] = useState<string | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+
+  const loadPasskeys = async () => {
+    try {
+      const { data, error } = await supabase.auth.passkey.list();
+      if (error) throw error;
+      setPasskeys(data || []);
+    } catch (err: any) {
+      setPasskeys([]);
+      setPasskeyMsg(friendlyPasskeyError(err));
+    }
+  };
+
+  const addPasskey = async () => {
+    setPasskeyMsg(null);
+    if (!passkeySupported()) {
+      setPasskeyMsg('This browser does not support passkeys. Open the app in Safari (iPhone) or Chrome and try again.');
+      return;
+    }
+    setPasskeyBusy(true);
+    try {
+      const { error } = await supabase.auth.registerPasskey();
+      if (error) throw error;
+      setPasskeyMsg('Face ID is set up. Sign out and use Sign in with Face ID, no email or password.');
+      await loadPasskeys();
+    } catch (err: any) {
+      setPasskeyMsg(friendlyPasskeyError(err));
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const removePasskey = async (id: string) => {
+    if (!window.confirm('Delete this passkey? That device will need your password to sign in.')) return;
+    setPasskeyBusy(true);
+    try {
+      const { error } = await supabase.auth.passkey.delete({ passkeyId: id });
+      if (error) throw error;
+      setPasskeyMsg('Passkey deleted.');
+      await loadPasskeys();
+    } catch (err: any) {
+      setPasskeyMsg(friendlyPasskeyError(err));
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
 
   useEffect(() => {
     (async () => {
@@ -74,6 +125,7 @@ export default function SettingsPage() {
         .order('transaction_date', { ascending: false });
       if (data) setReceipts(data as Receipt[]);
       setLoading(false);
+      loadPasskeys();
 
       // Per-model AI usage today / this month (Pacific). Missing table
       // just means the schema.sql section 10 migration hasn't run yet.
@@ -262,6 +314,57 @@ export default function SettingsPage() {
           </button>
         </div>
         {nameSaved && <p className="mt-2 text-xs text-slate-500">{nameSaved}</p>}
+      </section>
+
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <ScanFace className="h-4 w-4 text-emerald-700" /> Face ID / passkey sign-in
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          Register once here while signed in, then the login page gets a Sign in with Face ID
+          button. No email or password to type, Face ID (or Touch ID / fingerprint) picks your
+          account. Passkeys sync through iCloud Keychain, so your other Apple devices get it too.
+          Password and email link sign-in keep working as fallback.
+        </p>
+        {passkeys === null ? (
+          <p className="mt-2 text-xs text-slate-400">Checking passkeys…</p>
+        ) : passkeys.length === 0 ? (
+          <p className="mt-2 text-xs text-slate-500">No passkey on this account yet.</p>
+        ) : (
+          <ul className="mt-2 space-y-1">
+            {passkeys.map((k: any) => (
+              <li key={k.id} className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                <ScanFace className="h-4 w-4 flex-shrink-0 text-emerald-700" />
+                <span className="min-w-0 flex-1 truncate">
+                  {k.friendly_name || 'Passkey'}
+                  <span className="block text-[11px] text-slate-400">
+                    Added {new Date(k.created_at).toLocaleDateString()}
+                    {k.last_used_at ? ` · last used ${new Date(k.last_used_at).toLocaleDateString()}` : ''}
+                  </span>
+                </span>
+                <button
+                  onClick={() => removePasskey(k.id)}
+                  disabled={passkeyBusy}
+                  aria-label="Delete passkey"
+                  className="flex-shrink-0 rounded-lg p-2 text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <button onClick={addPasskey} disabled={passkeyBusy} className={`${rowBtn} mt-2`}>
+          {passkeyBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ScanFace className="h-4 w-4 text-emerald-700" />}
+          {passkeys && passkeys.length > 0 ? 'Add Face ID on this device' : 'Set up Face ID sign-in'}
+        </button>
+        {passkeyMsg && <p className="mt-2 text-xs leading-relaxed text-slate-600">{passkeyMsg}</p>}
+        <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+          iPhone note: set it up from the installed app or Safari on this same domain. If the
+          Face ID prompt never appears in the installed app, open the site in Safari, register
+          there, and it will sync via iCloud Keychain.
+        </p>
       </section>
 
       <section className={`${card} mt-4`}>

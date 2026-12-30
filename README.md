@@ -104,3 +104,24 @@ Supabase free tier pauses if inactive for 7 days. To ensure it stays awake forev
 - **Android (Chrome):** Open your Vercel URL ➔ tap the three dots menu ➔ tap **"Install app"** or **"Add to Home screen"**.
 
 The app opens like a native app and triggers your phone's camera directly when you tap **"Take Photo"**!
+
+---
+
+## Face ID / passkey sign-in
+
+Supabase Auth passkeys (beta, free): discoverable WebAuthn credentials,
+so login needs no email/username, Face ID / Touch ID picks the account.
+
+One-time project setup (Supabase dashboard, needs auth config access):
+Authentication > Passkeys > enable, then:
+- Relying Party Display Name: `Receipt Tracker`
+- Relying Party ID: `receipt-tracker-alpha.vercel.app`
+- Relying Party Origins: `https://receipt-tracker-alpha.vercel.app`
+
+Do not change the RP ID later, existing passkeys stop working.
+Then each person: sign in once with password, Settings > Set up Face ID
+sign-in, after that use Sign in with Face ID on the login page.
+Password and email sign-in link remain as fallback. Passkeys sync via
+iCloud Keychain / Google Password Manager. iPhone: register from the
+installed app or Safari on the same domain; if no prompt in the
+installed app, register in Safari and it syncs over.
