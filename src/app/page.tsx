@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase/client';
 import { Receipt } from '@/lib/types';
 import ReceiptCard from '@/components/ReceiptCard';
 import { duplicateReceiptIds } from '@/lib/duplicates';
+import { isRestaurantReceipt, isReprocessed } from '@/lib/restaurants';
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
 import {
   Camera,
@@ -42,6 +43,15 @@ export default function DashboardPage() {
     current: string;
   } | null>(null);
   const batchCancelRef = useRef(false);
+  const [isReprocessing, setIsReprocessing] = useState(false);
+  const [reprocessMessage, setReprocessMessage] = useState<string | null>(null);
+  const [reprocessProgress, setReprocessProgress] = useState<{
+    done: number;
+    total: number;
+    current: string;
+  } | null>(null);
+  const [reprocessSelection, setReprocessSelection] = useState<string[] | null>(null);
+  const reprocessCancelRef = useRef(false);
 
   // Fetch receipts for authenticated user
   const fetchReceipts = async (silent = false) => {
@@ -272,6 +282,122 @@ export default function DashboardPage() {
     }
   };
 
+  // Restaurant receipts that can be re-OCR'd from their stored image
+  // with tip-aware parsing. Already-reprocessed ones start unchecked.
+  const diningReceipts = receipts.filter((r) => isRestaurantReceipt(r));
+  const diningWithImage = diningReceipts.filter((r) => r.image_url);
+  const diningPending = diningWithImage.filter((r) => !isReprocessed(r));
+  const diningNoImage = diningReceipts.length - diningWithImage.length;
+  const selectedReprocessIds =
+    reprocessSelection ?? diningPending.map((r) => r.id);
+  const toggleReprocessId = (id: string) =>
+    setReprocessSelection(
+      selectedReprocessIds.includes(id)
+        ? selectedReprocessIds.filter((x) => x !== id)
+        : [...selectedReprocessIds, id]
+    );
+
+  // Server-side like batch decode: enqueue once, poll progress.
+  // Safe to lock the phone; results land in the DB either way.
+  const handleReprocess = async () => {
+    if (isReprocessing || selectedReprocessIds.length === 0) return;
+    const queue = diningWithImage.filter((r) => selectedReprocessIds.includes(r.id));
+    const force = queue.some((r) => isReprocessed(r));
+    setIsReprocessing(true);
+    setReprocessMessage(null);
+    reprocessCancelRef.current = false;
+    setReprocessProgress({ done: 0, total: queue.length, current: 'starting on server…' });
+
+    let wakeLock: any = null;
+    try {
+      wakeLock = await (navigator as any).wakeLock?.request('screen');
+    } catch {}
+
+    try {
+      const { res, json } = await postJson(
+        '/api/ai/reprocess-restaurants',
+        { receiptIds: queue.map((r) => r.id), force },
+        { timeoutMs: 30000, retries: 0 }
+      );
+      if (!res.ok) throw new Error(json.error || `Server error (${res.status})`);
+      if (!json.queued) {
+        setReprocessMessage(`✅ ${json.message || 'Nothing to reprocess.'}`);
+        await fetchReceipts(true);
+        return;
+      }
+      const startedAt = json.startedAt || new Date().toISOString();
+      const queueIds = queue.map((r) => r.id);
+      const vendorById = new Map(queue.map((r) => [r.id, r.vendor_name || 'Receipt']));
+      let lastDone = -1;
+      let lastProgressAt = Date.now();
+      for (;;) {
+        if (reprocessCancelRef.current) break;
+        await new Promise((r) => setTimeout(r, 4000));
+        if (document.visibilityState === 'hidden') continue;
+        const { data, error } = await supabase
+          .from('receipts')
+          .select('id, vendor_name, raw_ocr_json')
+          .in('id', queueIds);
+        if (error || !data) continue;
+        const doneRows = data.filter(
+          (r: any) => r.raw_ocr_json?.reprocessed_at >= startedAt
+        );
+        const failedRows = data.filter(
+          (r: any) =>
+            !(r.raw_ocr_json?.reprocessed_at >= startedAt) &&
+            r.raw_ocr_json?.reprocess_error?.at >= startedAt
+        );
+        const done = doneRows.length + failedRows.length;
+        const pending = data.filter(
+          (r: any) => !doneRows.includes(r) && !failedRows.includes(r)
+        );
+        setReprocessProgress({
+          done,
+          total: queue.length,
+          current: pending[0]?.vendor_name || 'finishing…',
+        });
+        if (done !== lastDone) {
+          lastDone = done;
+          lastProgressAt = Date.now();
+        }
+        if (done >= queue.length) {
+          const failed = failedRows.map(
+            (r: any) => `${vendorById.get(r.id)}: ${r.raw_ocr_json.reprocess_error.error}`
+          );
+          setReprocessSelection(null);
+          await fetchReceipts(true);
+          setReprocessMessage(
+            failed.length === 0
+              ? `✅ Done! Reprocessed ${doneRows.length} restaurant receipt${doneRows.length === 1 ? '' : 's'} with tip-aware OCR.`
+              : `⚠️ Reprocessed ${doneRows.length} of ${queue.length}. Failed: ${failed.join(' · ')}`
+          );
+          break;
+        }
+        if (Date.now() - lastProgressAt > 180000) {
+          await fetchReceipts(true);
+          setReprocessMessage(
+            `⚠️ Reprocessed ${doneRows.length} of ${queue.length} so far; the server run ended before finishing. Tap Reprocess again to resume the rest — you can lock your phone, it runs on the server.`
+          );
+          break;
+        }
+      }
+      if (reprocessCancelRef.current) {
+        setReprocessMessage(
+          'Stopped watching. Reprocessing continues on the server; refresh in a bit to see results.'
+        );
+        await fetchReceipts(true);
+      }
+    } catch (err: any) {
+      setReprocessMessage(`❌ Couldn't start reprocessing. ${err.message}`);
+    } finally {
+      try {
+        await wakeLock?.release();
+      } catch {}
+      setReprocessProgress(null);
+      setIsReprocessing(false);
+    }
+  };
+
   return (
     <div className="space-y-6 pb-16">
       {/* Top Banner & Quick Action */}
@@ -378,6 +504,118 @@ export default function DashboardPage() {
             onClick={() => setBatchDecodeMessage(null)}
             className="text-slate-400 hover:text-slate-600 flex-shrink-0"
           >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      
+      {/* Reprocess restaurant receipts with tip-aware OCR */}
+      {!loading && diningWithImage.length > 0 && (diningPending.length > 0 || isReprocessing) && !reprocessMessage && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-amber-900">🍽️ Reprocess restaurant receipts</p>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {isReprocessing && reprocessProgress ? (
+                  <>
+                    Reprocessing on server {reprocessProgress.done} of {reprocessProgress.total} — safe to lock your phone
+                    {reprocessProgress.done < reprocessProgress.total
+                      ? ` — working on ${reprocessProgress.current}…`
+                      : '…'}
+                  </>
+                ) : (
+                  <>
+                    {diningPending.length} dining receipt{diningPending.length === 1 ? '' : 's'} can be
+                    re-read from the stored photo with tip-aware OCR, so tips folded into tax get
+                    separated. Vendor, date, category, tags, and notes stay as you have them.
+                    {diningNoImage > 0 && ` ${diningNoImage} dining receipt${diningNoImage === 1 ? ' has' : 's have'} no stored image and can't be reprocessed.`}
+                  </>
+                )}
+              </p>
+              {isReprocessing && reprocessProgress && (
+                <div className="mt-2 h-1.5 w-full max-w-xs rounded-full bg-amber-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-amber-600 transition-all duration-300"
+                    style={{ width: `${Math.round((reprocessProgress.done / Math.max(reprocessProgress.total, 1)) * 100)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+            {isReprocessing ? (
+              <button
+                type="button"
+                onClick={() => { reprocessCancelRef.current = true; }}
+                className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-amber-300 hover:bg-amber-100 text-amber-800 text-xs font-bold rounded-xl shadow-sm transition"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{reprocessProgress ? `${reprocessProgress.done}/${reprocessProgress.total} — Stop` : 'Stop'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleReprocess}
+                disabled={selectedReprocessIds.length === 0}
+                className="flex-shrink-0 self-stretch sm:self-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white text-xs font-bold rounded-xl shadow-sm transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Reprocess selected ({selectedReprocessIds.length})</span>
+              </button>
+            )}
+          </div>
+          {!isReprocessing && (
+            <div className="mt-3">
+              <div className="flex gap-2 text-[11px] font-semibold">
+                <button type="button" onClick={() => setReprocessSelection(diningWithImage.map((r) => r.id))} className="text-amber-800 underline">
+                  Select all dining ({diningWithImage.length})
+                </button>
+                <button type="button" onClick={() => setReprocessSelection(diningPending.map((r) => r.id))} className="text-amber-800 underline">
+                  Only not yet reprocessed ({diningPending.length})
+                </button>
+                <button type="button" onClick={() => setReprocessSelection([])} className="text-slate-500 underline">
+                  None
+                </button>
+              </div>
+              <div className="mt-2 max-h-44 overflow-y-auto space-y-1 pr-1">
+                {diningWithImage.map((r) => (
+                  <label key={r.id} className="flex items-center gap-2 text-xs text-slate-700 bg-white/70 border border-amber-100 rounded-lg px-2.5 py-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedReprocessIds.includes(r.id)}
+                      onChange={() => toggleReprocessId(r.id)}
+                      className="w-4 h-4 accent-amber-600 flex-shrink-0"
+                    />
+                    <span className="font-medium truncate">{r.vendor_name}</span>
+                    <span className="text-slate-400 font-mono tabular-nums flex-shrink-0">{r.transaction_date}</span>
+                    <span className="ml-auto font-mono tabular-nums flex-shrink-0">${Number(r.total_amount).toFixed(2)}</span>
+                    {isReprocessed(r) && (
+                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-1.5 py-0.5 flex-shrink-0">
+                        reprocessed
+                      </span>
+                    )}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {reprocessMessage && (
+        <div
+          className={`p-4 rounded-2xl border flex items-center justify-between gap-3 text-sm font-medium shadow-xs ${
+            reprocessMessage.startsWith('❌')
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : reprocessMessage.startsWith('⚠️')
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+            <span>{reprocessMessage}</span>
+          </div>
+          <button onClick={() => setReprocessMessage(null)} className="text-slate-400 hover:text-slate-600 flex-shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>
