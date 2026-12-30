@@ -15,6 +15,7 @@ export interface Receipt {
   transaction_date: string;
   total_amount: number;
   tax_amount?: number | null;
+  tip_amount?: number | null;
   category: string;
   image_url?: string | null;
   raw_ocr_json?: any;
@@ -28,7 +29,10 @@ export interface OCRParsedResult {
   vendor_name: string;
   transaction_date: string; // YYYY-MM-DD
   total_amount: number;
+  subtotal_amount?: number;
   tax_amount?: number;
+  tip_amount?: number;
+  tip_inferred?: boolean;
   category: string;
   notes?: string;
   items: {

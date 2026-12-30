@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { Receipt } from '@/lib/types';
+import { displayTip } from '@/lib/tip';
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
 import {
   ResponsiveContainer,
@@ -317,6 +318,7 @@ export default function AnalyticsPage() {
   const stats = useMemo(() => {
     const total = filteredReceipts.reduce((s, r) => s + Number(r.total_amount || 0), 0);
     const totalTax = filteredReceipts.reduce((s, r) => s + Number(r.tax_amount || 0), 0);
+    const totalTip = filteredReceipts.reduce((s, r) => s + displayTip(r).amount, 0);
     const count = filteredReceipts.length;
     const avg = count > 0 ? total / count : 0;
     const effectiveTaxRate = total > 0 ? (totalTax / total) * 100 : 0;
@@ -335,6 +337,7 @@ export default function AnalyticsPage() {
     return {
       total,
       totalTax,
+      totalTip,
       effectiveTaxRate,
       count,
       avg,
@@ -491,13 +494,14 @@ export default function AnalyticsPage() {
   const handleExportCSV = () => {
     if (filteredReceipts.length === 0) return;
 
-    const headers = ['Date', 'Vendor', 'Category', 'Total Amount', 'Tax Amount', 'Tags', 'Notes'];
+    const headers = ['Date', 'Vendor', 'Category', 'Total Amount', 'Tax Amount', 'Tip Amount', 'Tags', 'Notes'];
     const rows = filteredReceipts.map((r) => [
       `"${r.transaction_date || ''}"`,
       `"${(r.vendor_name || '').replace(/"/g, '""')}"`,
       `"${(r.category || '').replace(/"/g, '""')}"`,
       Number(r.total_amount || 0).toFixed(2),
       Number(r.tax_amount || 0).toFixed(2),
+      displayTip(r).amount.toFixed(2),
       `"${(r.tags || []).join(', ').replace(/"/g, '""')}"`,
       `"${(r.notes || '').replace(/"/g, '""')}"`,
     ]);
@@ -979,7 +983,7 @@ export default function AnalyticsPage() {
             </span>
           </div>
           <p className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 font-mono tabular-nums mt-1.5 sm:mt-2 truncate">{fmt(stats.totalTax)}</p>
-          <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">Tax liability</p>
+          <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 sm:mt-1 truncate">Tax liability · Tips paid {fmt(stats.totalTip)}</p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 shadow-sm flex flex-col justify-between">

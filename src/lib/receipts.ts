@@ -1,31 +1,43 @@
-// Receipt writes that survive a missing `tags` column.
+// Receipt writes that survive missing `tags` / `tip_amount` columns.
 //
-// The tags feature shipped in code before the column existed in Supabase, so
+// Features shipped in code before their columns existed in Supabase, so
 // inserts/updates failed with "Could not find the 'tags' column of 'receipts'
 // in the schema cache". Until the migration in schema.sql is run, retry
-// without the column and stash the tags in raw_ocr_json so they aren't lost.
+// without the missing columns and stash their values in raw_ocr_json so
+// they aren't lost.
 
-function isMissingTagsColumn(error: any): boolean {
-  if (!error) return false;
+const OPTIONAL_COLUMNS = ['tags', 'tip_amount'] as const;
+
+function missingOptionalColumns(error: any, payload: Record<string, any>): string[] {
+  if (!error) return [];
   const message = String(error.message || '');
-  return (
-    error.code === 'PGRST204' ||
-    (message.includes("'tags'") && message.includes('schema cache')) ||
-    message.includes('column receipts.tags does not exist')
+  return OPTIONAL_COLUMNS.filter(
+    (col) =>
+      col in payload &&
+      (message.includes(`'${col}'`) || message.includes(`receipts.${col}`))
   );
+}
+
+function stripOptional(payload: Record<string, any>, cols: string[]) {
+  const rest = { ...payload };
+  const stash: Record<string, any> = {};
+  for (const col of cols) {
+    stash[col] = rest[col] ?? null;
+    delete rest[col];
+  }
+  return { rest, stash };
 }
 
 export async function insertReceipt(supabase: any, payload: Record<string, any>) {
   const result = await supabase.from('receipts').insert(payload).select().single();
-  if (!result.error || !isMissingTagsColumn(result.error) || !('tags' in payload)) {
-    return result;
-  }
-  const { tags, ...rest } = payload;
+  const missing = missingOptionalColumns(result.error, payload);
+  if (!result.error || missing.length === 0) return result;
+  const { rest, stash } = stripOptional(payload, missing);
   return supabase
     .from('receipts')
     .insert({
       ...rest,
-      raw_ocr_json: { ...(rest.raw_ocr_json || {}), tags: tags ?? null },
+      raw_ocr_json: { ...(rest.raw_ocr_json || {}), ...stash },
     })
     .select()
     .single();
@@ -37,11 +49,10 @@ export async function updateReceipt(
   payload: Record<string, any>
 ) {
   const result = await supabase.from('receipts').update(payload).eq('id', id);
-  if (!result.error || !isMissingTagsColumn(result.error) || !('tags' in payload)) {
-    return result;
-  }
-  const { tags, ...rest } = payload;
-  // Preserve the tags inside raw_ocr_json until the column exists.
+  const missing = missingOptionalColumns(result.error, payload);
+  if (!result.error || missing.length === 0) return result;
+  const { rest, stash } = stripOptional(payload, missing);
+  // Preserve the values inside raw_ocr_json until the columns exist.
   const { data: existing } = await supabase
     .from('receipts')
     .select('raw_ocr_json')
@@ -51,7 +62,7 @@ export async function updateReceipt(
     .from('receipts')
     .update({
       ...rest,
-      raw_ocr_json: { ...(existing?.raw_ocr_json || {}), tags: tags ?? null },
+      raw_ocr_json: { ...(existing?.raw_ocr_json || {}), ...stash },
     })
     .eq('id', id);
 }

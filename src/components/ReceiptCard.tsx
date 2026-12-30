@@ -1,4 +1,5 @@
 import { Receipt } from '@/lib/types';
+import { displayTip } from '@/lib/tip';
 import { Calendar, ChevronRight, ShoppingBag, Sparkles } from 'lucide-react';
 
 interface Props {
@@ -79,6 +80,11 @@ export default function ReceiptCard({ receipt, onClick, isDuplicate }: Props) {
       <div className="flex items-center gap-2 flex-shrink-0">
         <div className="text-right">
           <span className="text-base font-bold font-mono tabular-nums text-slate-900">${formattedTotal}</span>
+          {displayTip(receipt).amount > 0 && (
+            <span className="block text-[11px] text-slate-400 font-mono tabular-nums">
+              incl. ${displayTip(receipt).amount.toFixed(2)} tip{displayTip(receipt).inferred ? ' (inferred)' : ''}
+            </span>
+          )}
         </div>
         <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-600 group-hover:translate-x-0.5 transition" />
       </div>

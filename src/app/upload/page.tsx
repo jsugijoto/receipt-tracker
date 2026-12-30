@@ -284,14 +284,15 @@ export default function UploadPage() {
 
     newItems[index] = item;
 
-    // Recalculate receipt total (sum of items + tax)
+    // Recalculate receipt total (sum of items + tax + tip)
     const newItemsSum = newItems.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
     const tax = Number(parsedData.tax_amount) || 0;
+    const tip = Number(parsedData.tip_amount) || 0;
 
     setParsedData({
       ...parsedData,
       items: newItems,
-      total_amount: Number((newItemsSum + tax).toFixed(2)),
+      total_amount: Number((newItemsSum + tax + tip).toFixed(2)),
     });
   };
 
@@ -309,10 +310,11 @@ export default function UploadPage() {
     const newItems = parsedData.items.filter((_, i) => i !== index);
     const newItemsSum = newItems.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
     const tax = Number(parsedData.tax_amount) || 0;
+    const tip = Number(parsedData.tip_amount) || 0;
     setParsedData({
       ...parsedData,
       items: newItems,
-      total_amount: Number((newItemsSum + tax).toFixed(2)),
+      total_amount: Number((newItemsSum + tax + tip).toFixed(2)),
     });
   };
 
@@ -369,6 +371,7 @@ export default function UploadPage() {
           transaction_date: parsedData.transaction_date || new Date().toISOString().split('T')[0],
           total_amount: Number(parsedData.total_amount) || 0,
           tax_amount: Number(parsedData.tax_amount) || 0,
+          tip_amount: Number(parsedData.tip_amount) || 0,
           category: parsedData.category || 'General',
           notes: parsedData.notes || null,
           tags: tags.length > 0 ? tags : null,
@@ -660,7 +663,34 @@ export default function UploadPage() {
                       setParsedData({
                         ...parsedData,
                         tax_amount: newTax,
-                        total_amount: Number((itemsSubtotal + newTax).toFixed(2)),
+                        total_amount: Number((itemsSubtotal + newTax + (Number(parsedData.tip_amount) || 0)).toFixed(2)),
+                      });
+                    }}
+                    placeholder="0.00"
+                    className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  Tip / Gratuity ($){parsedData.tip_inferred ? ' (inferred)' : ''}
+                </label>
+                <div className="relative">
+                  <DollarSign className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    value={parsedData.tip_amount ?? ''}
+                    onChange={(e) => {
+                      const newTip = parseFloat(e.target.value) || 0;
+                      const itemsSubtotal = parsedData.items.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
+                      setParsedData({
+                        ...parsedData,
+                        tip_amount: newTip,
+                        tip_inferred: false,
+                        total_amount: Number((itemsSubtotal + (Number(parsedData.tax_amount) || 0) + newTip).toFixed(2)),
                       });
                     }}
                     placeholder="0.00"
@@ -817,6 +847,11 @@ export default function UploadPage() {
                     (+ ${Number(parsedData.tax_amount).toFixed(2)} tax)
                   </span>
                 ) : null}
+                {parsedData.tip_amount ? (
+                  <span className="text-xs text-slate-400">
+                    (+ ${Number(parsedData.tip_amount).toFixed(2)} tip)
+                  </span>
+                ) : null}
               </div>
 
               <button
@@ -824,9 +859,10 @@ export default function UploadPage() {
                 onClick={() => {
                   const subtotal = parsedData.items.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
                   const tax = Number(parsedData.tax_amount) || 0;
+                  const tip = Number(parsedData.tip_amount) || 0;
                   setParsedData({
                     ...parsedData,
-                    total_amount: Number((subtotal + tax).toFixed(2)),
+                    total_amount: Number((subtotal + tax + tip).toFixed(2)),
                   });
                 }}
                 className="text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3 py-1 rounded-lg border border-emerald-200 transition"
@@ -834,7 +870,8 @@ export default function UploadPage() {
                 Sync Total to Items ($
                 {(
                   parsedData.items.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0) +
-                  (Number(parsedData.tax_amount) || 0)
+                  (Number(parsedData.tax_amount) || 0) +
+                  (Number(parsedData.tip_amount) || 0)
                 ).toFixed(2)}
                 )
               </button>

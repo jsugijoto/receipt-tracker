@@ -5,6 +5,7 @@ import { postJson } from '@/lib/api';
 import { Receipt, ReceiptItem, DecodedReceiptAI } from '@/lib/types';
 import { createClient } from '@/lib/supabase/client';
 import { updateReceipt } from '@/lib/receipts';
+import { displayTip, getTipAmount } from '@/lib/tip';
 import TagInput from '@/components/TagInput';
 import {
   X,
@@ -49,6 +50,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
   const [editDate, setEditDate] = useState('');
   const [editTotal, setEditTotal] = useState<number>(0);
   const [editTax, setEditTax] = useState<number>(0);
+  const [editTip, setEditTip] = useState<number>(0);
   const [editCategory, setEditCategory] = useState('');
   const [editTags, setEditTags] = useState<string[]>([]);
   const [editItems, setEditItems] = useState<ReceiptItem[]>([]);
@@ -71,6 +73,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setEditDate(receipt.transaction_date);
     setEditTotal(Number(receipt.total_amount) || 0);
     setEditTax(Number(receipt.tax_amount) || 0);
+    setEditTip(getTipAmount(receipt));
     setEditCategory(receipt.category || 'General');
     setEditTags(receipt.tags || []);
     setSavedDecodedSuccess(false);
@@ -130,6 +133,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setEditDate(receipt.transaction_date);
     setEditTotal(Number(receipt.total_amount) || 0);
     setEditTax(Number(receipt.tax_amount) || 0);
+    setEditTip(getTipAmount(receipt));
     setEditCategory(receipt.category || 'General');
     setEditTags(receipt.tags || []);
     setEditItems([...items]);
@@ -298,7 +302,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
 
     // Auto-recalculate total
     const itemsSum = updated.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
-    setEditTotal(Number((itemsSum + Number(editTax)).toFixed(2)));
+    setEditTotal(Number((itemsSum + Number(editTax) + Number(editTip)).toFixed(2)));
   };
 
   const handleAddItem = () => {
@@ -312,7 +316,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     const updated = editItems.filter((_, i) => i !== index);
     setEditItems(updated);
     const itemsSum = updated.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
-    setEditTotal(Number((itemsSum + Number(editTax)).toFixed(2)));
+    setEditTotal(Number((itemsSum + Number(editTax) + Number(editTip)).toFixed(2)));
   };
 
   // Save changes to Supabase
@@ -325,6 +329,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
           transaction_date: editDate,
           total_amount: Number(editTotal) || 0,
           tax_amount: Number(editTax) || 0,
+          tip_amount: Number(editTip) || 0,
           category: editCategory,
           tags: editTags.length > 0 ? editTags : null,
         });
@@ -354,6 +359,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         transaction_date: editDate,
         total_amount: Number(editTotal) || 0,
         tax_amount: Number(editTax) || 0,
+        tip_amount: Number(editTip) || 0,
         category: editCategory,
         tags: editTags.length > 0 ? editTags : null,
       };
@@ -445,7 +451,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
           {!isEditing ? (
             <>
               {/* Summary Stats Card */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 bg-slate-50 rounded-xl border border-slate-100">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50 rounded-xl border border-slate-100">
                 <div>
                   <span className="text-xs text-slate-500 uppercase tracking-wider font-semibold">
                     Total Amount
@@ -460,6 +466,14 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                   </span>
                   <p className="text-lg font-semibold text-slate-700">
                     ${Number(receipt.tax_amount || 0).toFixed(2)}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-xs text-slate-500 uppercase tracking-wider font-semibold">
+                    Tip{(() => { const t = displayTip(receipt, items.reduce((a, it) => a + (Number(it.total_price) || 0), 0)); return t.inferred && t.amount > 0 ? ' (inferred)' : ''; })()}
+                  </span>
+                  <p className="text-lg font-semibold text-slate-700 font-mono tabular-nums">
+                    ${displayTip(receipt, items.reduce((a, it) => a + (Number(it.total_price) || 0), 0)).amount.toFixed(2)}
                   </p>
                 </div>
                 <div className="col-span-2 sm:col-span-1">
@@ -765,7 +779,29 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                         const newTax = parseFloat(e.target.value) || 0;
                         setEditTax(newTax);
                         const sub = editItems.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
-                        setEditTotal(Number((sub + newTax).toFixed(2)));
+                        setEditTotal(Number((sub + newTax + Number(editTip)).toFixed(2)));
+                      }}
+                      className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                    Tip / Gratuity ($)
+                  </label>
+                  <div className="relative">
+                    <DollarSign className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      value={editTip}
+                      onChange={(e) => {
+                        const newTip = parseFloat(e.target.value) || 0;
+                        setEditTip(newTip);
+                        const sub = editItems.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
+                        setEditTotal(Number((sub + Number(editTax) + newTip).toFixed(2)));
                       }}
                       className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 outline-none"
                     />
@@ -899,14 +935,15 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                     type="button"
                     onClick={() => {
                       const sub = editItems.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0);
-                      setEditTotal(Number((sub + Number(editTax)).toFixed(2)));
+                      setEditTotal(Number((sub + Number(editTax) + Number(editTip)).toFixed(2)));
                     }}
                     className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 hover:bg-emerald-100 transition font-medium"
                   >
                     Sync Total to Items ($
                     {(
                       editItems.reduce((acc, it) => acc + (Number(it.total_price) || 0), 0) +
-                      Number(editTax)
+                      Number(editTax) +
+                      Number(editTip)
                     ).toFixed(2)}
                     )
                   </button>

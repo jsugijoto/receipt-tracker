@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS public.receipts (
     transaction_date DATE NOT NULL DEFAULT CURRENT_DATE,
     total_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
     tax_amount NUMERIC(10, 2) DEFAULT 0.00,
+    tip_amount NUMERIC(10, 2) DEFAULT 0.00,
     category VARCHAR(100) DEFAULT 'General',
     image_url TEXT,
     raw_ocr_json JSONB,
@@ -129,5 +130,39 @@ UPDATE public.receipts
 SET tags = ARRAY(SELECT jsonb_array_elements_text(raw_ocr_json -> 'tags'))
 WHERE tags IS NULL
   AND jsonb_typeof(raw_ocr_json -> 'tags') = 'array';
+
+NOTIFY pgrst, 'reload schema';
+
+-- 9. Migration for existing databases: add the tip_amount column.
+-- Safe to re-run. Backfills from raw_ocr_json where tip was stashed while
+-- the column was missing, then infers tip on dining receipts where
+-- total - items - tax is a tip-sized gap. Receipts where old OCR folded
+-- tip into tax have no gap and are left alone (re-scan to fix those).
+ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS tip_amount NUMERIC(10, 2) DEFAULT 0.00;
+
+UPDATE public.receipts
+SET tip_amount = (raw_ocr_json ->> 'tip_amount')::numeric
+WHERE COALESCE(tip_amount, 0) = 0
+  AND jsonb_typeof(raw_ocr_json -> 'tip_amount') = 'number';
+
+WITH items AS (
+  SELECT r.id,
+         COALESCE(SUM((it ->> 'total_price')::numeric), 0) AS items_sum
+  FROM public.receipts r
+  LEFT JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(r.raw_ocr_json -> 'items') = 'array'
+         THEN r.raw_ocr_json -> 'items' ELSE '[]'::jsonb END
+  ) it ON true
+  GROUP BY r.id
+)
+UPDATE public.receipts r
+SET tip_amount = ROUND(r.total_amount - i.items_sum - COALESCE(r.tax_amount, 0), 2)
+FROM items i
+WHERE i.id = r.id
+  AND COALESCE(r.tip_amount, 0) = 0
+  AND r.category ILIKE '%dining%'
+  AND i.items_sum > 0
+  AND r.total_amount - i.items_sum - COALESCE(r.tax_amount, 0) > 0.02
+  AND r.total_amount - i.items_sum - COALESCE(r.tax_amount, 0) <= i.items_sum * 0.6;
 
 NOTIFY pgrst, 'reload schema';
