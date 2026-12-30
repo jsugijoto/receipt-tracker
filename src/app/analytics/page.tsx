@@ -21,6 +21,9 @@ import {
   PieChart,
   Pie,
   Cell,
+  LineChart,
+  Line,
+  ReferenceLine,
 } from 'recharts';
 import {
   BarChart3,
@@ -47,11 +50,13 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 
+// Earthy palette to match the cream / deep-green receipt-paper theme
 const CATEGORY_COLORS = [
-  '#10b981', '#3b82f6', '#f59e0b', '#8b5cf6', '#ef4444',
-  '#06b6d4', '#ec4899', '#f97316', '#84cc16', '#6366f1',
-  '#14b8a6', '#a855f7',
+  '#1d5c3a', '#c98a2d', '#b4552d', '#5b7a99', '#7a5c8f',
+  '#4f9468', '#d9a441', '#8f4f3a', '#3a6b7a', '#a35d7a',
+  '#6b7a3a', '#776c55',
 ];
+const CHART = { base: '#1d5c3a', tax: '#d9a441', tip: '#b4552d', grid: '#e7dcc3', axis: '#9a8c6f' };
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -99,7 +104,7 @@ type DatePreset =
   | 'all'
   | 'custom';
 
-type ChartViewMode = 'spend' | 'volume' | 'cumulative';
+type ChartViewMode = 'months' | 'trend' | 'category' | 'cumulative';
 type SortOrder = 'newest' | 'oldest' | 'highest' | 'lowest';
 
 export default function AnalyticsPage() {
@@ -125,7 +130,7 @@ export default function AnalyticsPage() {
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
 
   // View state
-  const [chartView, setChartView] = useState<ChartViewMode>('spend');
+  const [chartView, setChartView] = useState<ChartViewMode>('months');
   const [activeReceipt, setActiveReceipt] = useState<Receipt | null>(null);
 
   useEffect(() => {
@@ -348,58 +353,80 @@ export default function AnalyticsPage() {
     };
   }, [filteredReceipts, dateFrom, dateTo]);
 
-  // Monthly Analytics calculation (Aggregated across all months or filtered range)
+  // Monthly chart data: last 12 months of context ending at dateTo, honoring
+  // category/vendor/tag/search/amount filters but not the date range, so the
+  // bar/trend charts stay useful even when the range is a single month.
   const monthlyData = useMemo(() => {
-    const map: Record<
-      string,
-      {
-        monthKey: string;
-        label: string;
-        spend: number;
-        tax: number;
-        count: number;
-      }
-    > = {};
+    const minVal = minAmount !== '' ? parseFloat(minAmount) : null;
+    const maxVal = maxAmount !== '' ? parseFloat(maxAmount) : null;
+    const query = searchQuery.trim().toLowerCase();
+    const endParts = dateTo.split('-');
+    const end = new Date(Number(endParts[0]) || new Date().getFullYear(), (Number(endParts[1]) || 1) - 1, 1);
 
-    filteredReceipts.forEach((r) => {
+    type MonthAgg = { monthKey: string; label: string; shortLabel: string; spend: number; tax: number; tip: number; count: number };
+    const map: Record<string, MonthAgg> = {};
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(end.getFullYear(), end.getMonth() - i, 1);
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      map[ym] = {
+        monthKey: ym,
+        label: formatMonthLabel(ym),
+        shortLabel: d.toLocaleDateString('en-US', { month: 'short' }),
+        spend: 0, tax: 0, tip: 0, count: 0,
+      };
+    }
+
+    receipts.forEach((r) => {
       const ym = (r.transaction_date || '').slice(0, 7);
-      if (!ym || ym.length !== 7) return;
-
-      if (!map[ym]) {
-        map[ym] = {
-          monthKey: ym,
-          label: formatMonthLabel(ym),
-          spend: 0,
-          tax: 0,
-          count: 0,
-        };
+      if (!map[ym]) return;
+      if (selectedCategory !== 'ALL' && (r.category || 'General').toLowerCase() !== selectedCategory.toLowerCase()) return;
+      if (selectedVendor !== 'ALL' && r.vendor_name.toLowerCase() !== selectedVendor.toLowerCase()) return;
+      if (selectedTag !== 'ALL' && !getReceiptTags(r).some((t) => t.toLowerCase() === selectedTag.toLowerCase())) return;
+      const amt = Number(r.total_amount || 0);
+      if (minVal !== null && !isNaN(minVal) && amt < minVal) return;
+      if (maxVal !== null && !isNaN(maxVal) && amt > maxVal) return;
+      if (query) {
+        const hit = r.vendor_name?.toLowerCase().includes(query) || r.notes?.toLowerCase().includes(query) || r.category?.toLowerCase().includes(query);
+        if (!hit) return;
       }
-      map[ym].spend += Number(r.total_amount || 0);
+      map[ym].spend += amt;
       map[ym].tax += Number(r.tax_amount || 0);
+      map[ym].tip += displayTip(r).amount;
       map[ym].count += 1;
     });
 
     const sorted = Object.values(map).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+    // Trim leading empty months, keep at least the last 6 for shape
+    let first = sorted.findIndex((m) => m.count > 0);
+    if (first < 0) first = sorted.length - 6;
+    const trimmed = sorted.slice(Math.min(first, sorted.length - 6));
 
     let runningCumulative = 0;
-    return sorted.map((item, idx) => {
+    return trimmed.map((item, idx) => {
       runningCumulative += item.spend;
-      const prev = idx > 0 ? sorted[idx - 1] : null;
-      let momPercent: number | null = null;
-      if (prev && prev.spend > 0) {
-        momPercent = ((item.spend - prev.spend) / prev.spend) * 100;
-      }
-
+      const prev = idx > 0 ? trimmed[idx - 1] : null;
+      const momPercent = prev && prev.spend > 0 ? ((item.spend - prev.spend) / prev.spend) * 100 : null;
+      const window = trimmed.slice(Math.max(0, idx - 2), idx + 1);
+      const movingAvg = window.reduce((a, m) => a + m.spend, 0) / window.length;
+      const base = Math.max(0, item.spend - item.tax - item.tip);
       return {
         ...item,
         spend: Number(item.spend.toFixed(2)),
+        base: Number(base.toFixed(2)),
         tax: Number(item.tax.toFixed(2)),
+        tip: Number(item.tip.toFixed(2)),
         avgTicket: item.count > 0 ? Number((item.spend / item.count).toFixed(2)) : 0,
         cumulative: Number(runningCumulative.toFixed(2)),
+        movingAvg: Number(movingAvg.toFixed(2)),
         momPercent: momPercent !== null ? Number(momPercent.toFixed(1)) : null,
       };
     });
-  }, [filteredReceipts]);
+  }, [receipts, dateTo, selectedCategory, selectedVendor, selectedTag, minAmount, maxAmount, searchQuery]);
+
+  const monthlyAvgSpend = useMemo(() => {
+    const active = monthlyData.filter((m) => m.count > 0);
+    return active.length ? active.reduce((a, m) => a + m.spend, 0) / active.length : 0;
+  }, [monthlyData]);
 
   // Category Breakdown
   const byCategory = useMemo(() => {
@@ -1040,167 +1067,169 @@ export default function AnalyticsPage() {
                   <BarChart3 className="w-4 h-4 text-emerald-600 flex-shrink-0" /> Monthly Spending Trends & Analytics
                 </h2>
                 <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
-                  Month-over-month trajectory, cumulative volume, and seasonal patterns
+                  Last 12 months stacked base + tax + tip, trend line, and category split
                   {selectedCategory !== 'ALL' ? ` for "${selectedCategory}"` : ''}
                 </p>
               </div>
 
-              {/* Toggle Chart View Mode - grid on mobile, flex on desktop */}
-              <div className="grid grid-cols-3 sm:flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-full sm:w-auto text-center">
-                <button
-                  onClick={() => setChartView('spend')}
-                  className={`px-2 sm:px-3 py-1.5 sm:py-1 rounded-lg text-[11px] sm:text-xs font-medium transition ${
-                    chartView === 'spend' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Spend & Tax
-                </button>
-                <button
-                  onClick={() => setChartView('volume')}
-                  className={`px-2 sm:px-3 py-1.5 sm:py-1 rounded-lg text-[11px] sm:text-xs font-medium transition ${
-                    chartView === 'volume' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Spend vs Vol
-                </button>
-                <button
-                  onClick={() => setChartView('cumulative')}
-                  className={`px-2 sm:px-3 py-1.5 sm:py-1 rounded-lg text-[11px] sm:text-xs font-medium transition ${
-                    chartView === 'cumulative' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Cumulative
-                </button>
+              {/* Toggle: monthly bars / trend line / category donut / cumulative */}
+              <div className="grid grid-cols-4 sm:flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-full sm:w-auto text-center">
+                {([
+                  { id: 'months', label: 'Months' },
+                  { id: 'trend', label: 'Trend' },
+                  { id: 'category', label: 'Category' },
+                  { id: 'cumulative', label: 'Total' },
+                ] as { id: ChartViewMode; label: string }[]).map((v) => (
+                  <button
+                    key={v.id}
+                    onClick={() => setChartView(v.id)}
+                    className={`px-2 sm:px-3 py-1.5 sm:py-1 rounded-lg text-[11px] sm:text-xs font-medium transition ${
+                      chartView === v.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {v.label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {/* Monthly Chart */}
+            {/* Main chart: months / trend / category / cumulative */}
             <div className="w-full h-60 sm:h-72 pt-1 sm:pt-2">
               <ResponsiveContainer width="100%" height="100%">
-                {chartView === 'cumulative' ? (
-                  <AreaChart data={monthlyData} margin={{ top: 10, right: 5, left: -20, bottom: 0 }}>
+                {chartView === 'category' ? (
+                  <PieChart>
+                    <Pie
+                      data={byCategory}
+                      cx="50%" cy="50%"
+                      innerRadius={55} outerRadius={92}
+                      paddingAngle={2}
+                      dataKey="value" nameKey="name"
+                      onClick={(entry: any) => { if (entry?.name) setSelectedCategory(entry.name); }}
+                      className="cursor-pointer"
+                    >
+                      {byCategory.map((entry, idx) => (
+                        <Cell key={idx} fill={entry.color} stroke="#fffdf6" strokeWidth={2} />
+                      ))}
+                    </Pie>
+                    <Tooltip content={({ active, payload }) => {
+                      if (active && payload?.length) {
+                        const d = payload[0].payload;
+                        return (
+                          <div className="bg-white border border-slate-200 shadow-lg rounded-xl p-3 text-xs">
+                            <p className="font-bold text-slate-900">{d.name}</p>
+                            <p className="text-emerald-600 font-semibold">{fmt(d.value)} · {d.pct}%</p>
+                            <p className="text-slate-500">{d.count} receipts · tap to filter</p>
+                          </div>
+                        );
+                      }
+                      return null;
+                    }} />
+                    <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  </PieChart>
+                ) : chartView === 'trend' ? (
+                  <LineChart data={monthlyData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={CHART.grid} />
+                    <XAxis dataKey="shortLabel" stroke={CHART.axis} fontSize={11} tickLine={false} interval="preserveStartEnd" />
+                    <YAxis stroke={CHART.axis} fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} />
+                    <Tooltip content={({ active, payload }) => {
+                      if (active && payload?.length) {
+                        const d = payload[0].payload;
+                        return (
+                          <div className="bg-white border border-slate-200 shadow-lg rounded-xl p-3 text-xs">
+                            <p className="font-bold text-slate-900 mb-1">{d.label}</p>
+                            <p className="text-emerald-600 font-semibold">Spend: {fmt(d.spend)}</p>
+                            <p className="text-slate-500">3-mo avg: {fmt(d.movingAvg)}</p>
+                            <p className="text-slate-500">{d.count} receipts · tax {fmt(d.tax)} · tip {fmt(d.tip)}</p>
+                          </div>
+                        );
+                      }
+                      return null;
+                    }} />
+                    <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
+                    {monthlyAvgSpend > 0 && (
+                      <ReferenceLine y={monthlyAvgSpend} stroke={CHART.tax} strokeDasharray="5 5"
+                        label={{ value: `avg ${fmt(monthlyAvgSpend)}`, fontSize: 10, fill: '#776c55', position: 'insideTopRight' }} />
+                    )}
+                    <Line type="monotone" dataKey="spend" name="Monthly spend" stroke={CHART.base} strokeWidth={2.5}
+                      dot={{ r: 3, fill: CHART.base }} activeDot={{ r: 5 }} />
+                    <Line type="monotone" dataKey="movingAvg" name="3-month average" stroke={CHART.tip} strokeWidth={2}
+                      strokeDasharray="6 4" dot={false} />
+                  </LineChart>
+                ) : chartView === 'cumulative' ? (
+                  <AreaChart data={monthlyData} margin={{ top: 10, right: 5, left: -10, bottom: 0 }}>
                     <defs>
                       <linearGradient id="colorCumulative" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
-                        <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+                        <stop offset="5%" stopColor={CHART.base} stopOpacity={0.35} />
+                        <stop offset="95%" stopColor={CHART.base} stopOpacity={0.0} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                    <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                    <YAxis
-                      stroke="#94a3b8"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(v) => `$${v}`}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const d = payload[0].payload;
-                          return (
-                            <div className="bg-white border border-slate-200 shadow-lg rounded-xl p-3 text-xs">
-                              <p className="font-bold text-slate-900 mb-1">{d.label}</p>
-                              <p className="text-emerald-600 font-semibold">Cumulative: {fmt(d.cumulative)}</p>
-                              <p className="text-slate-500">Month Spend: {fmt(d.spend)}</p>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="cumulative"
-                      name="Cumulative Spend"
-                      stroke="#10b981"
-                      strokeWidth={2.5}
-                      fillOpacity={1}
-                      fill="url(#colorCumulative)"
-                    />
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={CHART.grid} />
+                    <XAxis dataKey="shortLabel" stroke={CHART.axis} fontSize={11} tickLine={false} interval="preserveStartEnd" />
+                    <YAxis stroke={CHART.axis} fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} />
+                    <Tooltip content={({ active, payload }) => {
+                      if (active && payload?.length) {
+                        const d = payload[0].payload;
+                        return (
+                          <div className="bg-white border border-slate-200 shadow-lg rounded-xl p-3 text-xs">
+                            <p className="font-bold text-slate-900 mb-1">{d.label}</p>
+                            <p className="text-emerald-600 font-semibold">Cumulative: {fmt(d.cumulative)}</p>
+                            <p className="text-slate-500">Month spend: {fmt(d.spend)}</p>
+                          </div>
+                        );
+                      }
+                      return null;
+                    }} />
+                    <Area type="monotone" dataKey="cumulative" name="Cumulative spend" stroke={CHART.base}
+                      strokeWidth={2.5} fillOpacity={1} fill="url(#colorCumulative)" />
                   </AreaChart>
-                ) : chartView === 'volume' ? (
-                  <BarChart data={monthlyData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                    <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                    <YAxis
-                      yAxisId="left"
-                      stroke="#94a3b8"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(v) => `$${v}`}
-                    />
-                    <YAxis
-                      yAxisId="right"
-                      orientation="right"
-                      stroke="#94a3b8"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const d = payload[0].payload;
-                          return (
-                            <div className="bg-white border border-slate-200 shadow-lg rounded-xl p-3 text-xs">
-                              <p className="font-bold text-slate-900 mb-1">{d.label}</p>
-                              <p className="text-emerald-600 font-semibold">Spend: {fmt(d.spend)}</p>
-                              <p className="text-blue-600 font-semibold">Receipts: {d.count}</p>
-                              <p className="text-slate-500">Avg ticket: {fmt(d.avgTicket)}</p>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                    <Bar yAxisId="left" dataKey="spend" name="Monthly Spend ($)" fill="#10b981" radius={[4, 4, 0, 0]} />
-                    <Bar yAxisId="right" dataKey="count" name="Receipt Count" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-                  </BarChart>
                 ) : (
-                  <BarChart data={monthlyData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                    <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                    <YAxis
-                      stroke="#94a3b8"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(v) => `$${v}`}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const d = payload[0].payload;
-                          return (
-                            <div className="bg-white border border-slate-200 shadow-lg rounded-xl p-3 text-xs">
-                              <p className="font-bold text-slate-900 mb-1">{d.label}</p>
-                              <p className="text-emerald-600 font-semibold">Spend: {fmt(d.spend)}</p>
-                              <p className="text-slate-500">Tax: {fmt(d.tax)}</p>
-                              {d.momPercent !== null && (
-                                <p
-                                  className={`mt-1 font-semibold flex items-center gap-0.5 ${
-                                    d.momPercent > 0 ? 'text-rose-600' : 'text-emerald-600'
-                                  }`}
-                                >
-                                  {d.momPercent > 0 ? '+' : ''}
-                                  {d.momPercent}% vs prior month
-                                </p>
-                              )}
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
+                  <BarChart data={monthlyData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
+                    onClick={(state: any) => { const m = state?.activePayload?.[0]?.payload; if (m?.monthKey) drillDownMonth(m.monthKey); }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={CHART.grid} />
+                    <XAxis dataKey="shortLabel" stroke={CHART.axis} fontSize={11} tickLine={false} interval="preserveStartEnd" />
+                    <YAxis stroke={CHART.axis} fontSize={11} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} />
+                    <Tooltip cursor={{ fill: '#f3ecdb' }} content={({ active, payload }) => {
+                      if (active && payload?.length) {
+                        const d = payload[0].payload;
+                        return (
+                          <div className="bg-white border border-slate-200 shadow-lg rounded-xl p-3 text-xs">
+                            <p className="font-bold text-slate-900 mb-1">{d.label}</p>
+                            <p className="text-emerald-600 font-semibold">Total: {fmt(d.spend)}</p>
+                            <p className="text-slate-500">Base {fmt(d.base)} · Tax {fmt(d.tax)} · Tip {fmt(d.tip)}</p>
+                            <p className="text-slate-500">{d.count} receipts · avg {fmt(d.avgTicket)}</p>
+                            {d.momPercent !== null && (
+                              <p className={`mt-1 font-semibold ${d.momPercent > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                {d.momPercent > 0 ? '+' : ''}{d.momPercent}% vs prior month
+                              </p>
+                            )}
+                            <p className="text-[10px] text-emerald-600 mt-1 font-medium">Tap bar to zoom into month</p>
+                          </div>
+                        );
+                      }
+                      return null;
+                    }} />
                     <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                    <Bar dataKey="spend" name="Total Spend" fill="#10b981" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="tax" name="Sales Tax" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="base" name="Base" stackId="spend" fill={CHART.base} />
+                    <Bar dataKey="tax" name="Tax" stackId="spend" fill={CHART.tax} />
+                    <Bar dataKey="tip" name="Tip" stackId="spend" fill={CHART.tip} radius={[4, 4, 0, 0]} />
                   </BarChart>
                 )}
               </ResponsiveContainer>
+            </div>
+
+            {/* Base / tax / tip breakdown for the selected period */}
+            <div className="grid grid-cols-3 gap-2 text-center">
+              {[
+                { label: 'Base', value: Math.max(0, stats.total - stats.totalTax - stats.totalTip), color: CHART.base },
+                { label: 'Tax', value: stats.totalTax, color: CHART.tax },
+                { label: 'Tips', value: stats.totalTip, color: CHART.tip },
+              ].map((x) => (
+                <div key={x.label} className="rounded-xl bg-slate-50 border border-slate-100 px-2 py-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wider" style={{ color: x.color }}>{x.label}</p>
+                  <p className="text-sm sm:text-base font-bold text-slate-900 font-mono tabular-nums">{fmt(x.value)}</p>
+                  <p className="text-[10px] text-slate-400">{stats.total > 0 ? Math.round((x.value / stats.total) * 100) : 0}% of {fmt(stats.total)}</p>
+                </div>
+              ))}
             </div>
 
             {/* Monthly Analytics Cards */}
@@ -1247,7 +1276,7 @@ export default function AnalyticsPage() {
 
                       <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
                         <span>Avg: {fmt(m.avgTicket)}</span>
-                        <span>Tax: {fmt(m.tax)}</span>
+                        <span>Tax {fmt(m.tax)} · Tip {fmt(m.tip)}</span>
                       </div>
                     </div>
                   ))}
@@ -1289,7 +1318,7 @@ export default function AnalyticsPage() {
                         className="cursor-pointer"
                       >
                         {byCategory.map((entry, idx) => (
-                          <Cell key={idx} fill={entry.color} stroke="#ffffff" strokeWidth={2} />
+                          <Cell key={idx} fill={entry.color} stroke="#fffdf6" strokeWidth={2} />
                         ))}
                       </Pie>
                       <Tooltip
