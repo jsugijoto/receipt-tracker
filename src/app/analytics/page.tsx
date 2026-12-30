@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { Receipt } from '@/lib/types';
 import { displayTip } from '@/lib/tip';
+import { getReceiptTags } from '@/lib/receipts';
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
 import {
   ResponsiveContainer,
@@ -215,7 +216,7 @@ export default function AnalyticsPage() {
   const availableTags = useMemo(() => {
     const set = new Set<string>();
     receipts.forEach((r) => {
-      (r.tags || []).forEach((t) => {
+      getReceiptTags(r).forEach((t) => {
         if (t) set.add(t.trim());
       });
     });
@@ -281,7 +282,7 @@ export default function AnalyticsPage() {
         return false;
       }
       // Tag filter
-      if (selectedTag !== 'ALL' && !(r.tags || []).some((t) => t.toLowerCase() === selectedTag.toLowerCase())) {
+      if (selectedTag !== 'ALL' && !getReceiptTags(r).some((t) => t.toLowerCase() === selectedTag.toLowerCase())) {
         return false;
       }
       // Amount min/max
@@ -471,7 +472,7 @@ export default function AnalyticsPage() {
   const byTag = useMemo(() => {
     const map: Record<string, { spend: number; count: number }> = {};
     filteredReceipts.forEach((r) => {
-      (r.tags || []).forEach((t) => {
+      getReceiptTags(r).forEach((t) => {
         if (!t) return;
         const tag = t.trim();
         if (!map[tag]) map[tag] = { spend: 0, count: 0 };
@@ -502,7 +503,7 @@ export default function AnalyticsPage() {
       Number(r.total_amount || 0).toFixed(2),
       Number(r.tax_amount || 0).toFixed(2),
       displayTip(r).amount.toFixed(2),
-      `"${(r.tags || []).join(', ').replace(/"/g, '""')}"`,
+      `"${getReceiptTags(r).join(', ').replace(/"/g, '""')}"`,
       `"${(r.notes || '').replace(/"/g, '""')}"`,
     ]);
 
@@ -1512,10 +1513,10 @@ export default function AnalyticsPage() {
                             <span>{r.transaction_date}</span>
                             <span>•</span>
                             <span className="font-medium text-slate-600 truncate max-w-[90px]">{r.category || 'General'}</span>
-                            {r.tags && r.tags.length > 0 && (
+                            {getReceiptTags(r).length > 0 && (
                               <>
                                 <span>•</span>
-                                <span className="text-emerald-600 truncate max-w-[80px]">#{r.tags.join(', #')}</span>
+                                <span className="text-emerald-600 truncate max-w-[80px]">#{getReceiptTags(r).join(', #')}</span>
                               </>
                             )}
                           </div>

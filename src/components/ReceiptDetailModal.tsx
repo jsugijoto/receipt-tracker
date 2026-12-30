@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { postJson } from '@/lib/api';
 import { Receipt, ReceiptItem, DecodedReceiptAI } from '@/lib/types';
 import { createClient } from '@/lib/supabase/client';
-import { updateReceipt } from '@/lib/receipts';
+import { updateReceipt, getReceiptTags } from '@/lib/receipts';
 import { displayTip, getTipAmount } from '@/lib/tip';
 import TagInput from '@/components/TagInput';
 import {
@@ -75,7 +75,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setEditTax(Number(receipt.tax_amount) || 0);
     setEditTip(getTipAmount(receipt));
     setEditCategory(receipt.category || 'General');
-    setEditTags(receipt.tags || []);
+    setEditTags(getReceiptTags(receipt));
     setSavedDecodedSuccess(false);
     setDecodeError(null);
 
@@ -135,7 +135,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setEditTax(Number(receipt.tax_amount) || 0);
     setEditTip(getTipAmount(receipt));
     setEditCategory(receipt.category || 'General');
-    setEditTags(receipt.tags || []);
+    setEditTags(getReceiptTags(receipt));
     setEditItems([...items]);
     setIsEditing(true);
   };
