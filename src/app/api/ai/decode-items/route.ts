@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 import { generateContentWithFallback, friendlyGeminiError } from '@/lib/gemini';
+import { makeUsageTracker } from '@/lib/usage';
 
 export const maxDuration = 60;
 
@@ -109,7 +110,7 @@ TASKS:
           required: ['summary', 'decoded_items'],
         },
       },
-    });
+    }, 'decode-items', makeUsageTracker(supabase, user.id));
 
     const outputText = response.text?.trim() || '{}';
     const decodedResult = JSON.parse(outputText);

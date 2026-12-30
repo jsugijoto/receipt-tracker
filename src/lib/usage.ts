@@ -1,0 +1,98 @@
+// Per-model AI usage tracking so the app can show free-quota headroom
+// and stop before blowing past it. Counts live in the ai_usage table
+// (schema.sql section 10). If that table doesn't exist yet, tracking
+// fails open: scans still work, Settings just can't show counts.
+// These are estimates from this app's own calls only. Google AI Studio
+// is authoritative, and limits are per Google project, not per key.
+
+// Free-tier requests/day as read in AI Studio, Dec 2026. Google does
+// not guarantee these; they can differ per project.
+export const FREE_DAILY_LIMITS: Record<string, number> = {
+  'gemini-3.5-flash-lite': 500,
+  'gemini-3.1-flash-lite': 500,
+  'gemma-4-26b-a4b-it': 14400,
+  'gemini-3.6-flash': 20,
+};
+
+// Unknown models get the stingiest known free limit.
+export function freeDailyLimit(model: string): number {
+  return FREE_DAILY_LIMITS[model] ?? 20;
+}
+
+// Stop at 95% of the free limit, leaving headroom for calls made
+// outside this app on the same Google project.
+export const QUOTA_STOP_FRACTION = 0.95;
+
+// Daily quotas reset at midnight Pacific. Return that instant (UTC ISO)
+// for the current Pacific day, and for the current Pacific month.
+function pacificParts(date: Date) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour') % 24,
+    minute: get('minute'),
+    second: get('second'),
+  };
+}
+
+function pacificMidnightUtc(year: number, month: number, day: number): Date {
+  // Guess UTC midnight, then correct by the Pacific offset at that guess.
+  const guess = Date.UTC(year, month - 1, day);
+  const p = pacificParts(new Date(guess));
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return new Date(guess + (guess - asUtc));
+}
+
+export function pacificDayStart(now = new Date()): Date {
+  const p = pacificParts(now);
+  return pacificMidnightUtc(p.year, p.month, p.day);
+}
+
+export function pacificMonthStart(now = new Date()): Date {
+  const p = pacificParts(now);
+  return pacificMidnightUtc(p.year, p.month, 1);
+}
+
+export interface UsageTracker {
+  // True when today's count for this model is at/over the stop line.
+  isExhausted(model: string): Promise<boolean>;
+  log(model: string, label: string, ok: boolean): Promise<void>;
+}
+
+export function makeUsageTracker(supabase: any, userId: string): UsageTracker {
+  return {
+    async isExhausted(model) {
+      try {
+        const { count, error } = await supabase
+          .from('ai_usage')
+          .select('*', { count: 'exact', head: true })
+          .eq('user_id', userId)
+          .eq('model', model)
+          .gte('created_at', pacificDayStart().toISOString());
+        if (error || count == null) return false; // table missing: fail open
+        return count >= Math.floor(freeDailyLimit(model) * QUOTA_STOP_FRACTION);
+      } catch {
+        return false;
+      }
+    },
+    async log(model, label, ok) {
+      try {
+        await supabase.from('ai_usage').insert({ user_id: userId, model, label, ok });
+      } catch {
+        // best effort only, never fail a scan over bookkeeping
+      }
+    },
+  };
+}

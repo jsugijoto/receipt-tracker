@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import type { UsageTracker } from '@/lib/usage';
 
 // Flash-Lite free tier is ~500 requests/day vs ~20/day for gemini-3.6-flash,
 // and receipt extraction is easy structured output, so Lite is the default.
@@ -92,10 +93,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function generateContentWithFallback(
   ai: GoogleGenAI,
   params: Record<string, any>,
-  label = 'Gemini'
+  label = 'Gemini',
+  tracker?: UsageTracker
 ): Promise<any> {
   let lastError: any;
+  let skippedForQuota = 0;
   for (const model of GEMINI_MODEL_CHAIN) {
+    // Hard stop before the free daily limit: skip to the next model's
+    // bucket instead of risking a charge / hard 429.
+    if (tracker && (await tracker.isExhausted(model))) {
+      console.warn(`[${label}] ${model} at free-quota stop line, skipping`);
+      skippedForQuota++;
+      continue;
+    }
     // Gemma only accepts minimal/high thinking; LOW would 400.
     const config =
       model.startsWith('gemma') && params.config?.thinkingConfig
@@ -107,12 +117,14 @@ export async function generateContentWithFallback(
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const response = await ai.models.generateContent({ ...params, config, model } as any);
+        if (tracker) void tracker.log(model, label, true);
         if (model !== GEMINI_MODEL || attempt > 0) {
           console.log(`[${label}] succeeded on ${model} (attempt ${attempt + 1})`);
         }
         return response;
       } catch (error: any) {
         lastError = error;
+        if (tracker) void tracker.log(model, label, false);
         if (!isRetryable(error)) throw error;
         const { code } = parseApiError(error);
         console.warn(
@@ -125,6 +137,11 @@ export async function generateContentWithFallback(
       }
     }
     console.warn(`[${label}] ${model} exhausted, trying next model in chain`);
+  }
+  if (!lastError && skippedForQuota > 0) {
+    throw new Error(
+      'Daily free AI quota reached for every model. It resets at midnight Pacific, try again tomorrow.'
+    );
   }
   throw lastError;
 }

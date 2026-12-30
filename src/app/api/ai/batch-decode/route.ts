@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 import { generateContentWithFallback, friendlyGeminiError } from '@/lib/gemini';
+import { makeUsageTracker } from '@/lib/usage';
 
 export const maxDuration = 300;
 
@@ -146,7 +147,7 @@ TASKS:
           required: ['summary', 'decoded_items'],
         },
       },
-      }, 'batch-decode'),
+      }, 'batch-decode', makeUsageTracker(supabase, userId)),
       GEMINI_TIMEOUT_MS,
       'Gemini decode'
     );

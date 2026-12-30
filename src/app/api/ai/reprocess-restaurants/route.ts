@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError } from '@/lib/gemini';
 import { extractReceipt } from '@/lib/ocr';
+import { makeUsageTracker } from '@/lib/usage';
 import { isRestaurantReceipt, needsTipReprocess } from '@/lib/restaurants';
 import { updateReceipt } from '@/lib/receipts';
 
@@ -90,7 +91,7 @@ async function reprocessReceipts(
 
       const { base64, mimeType } = await downloadImage(supabase, receipt);
       const parsed = await withTimeout(
-        extractReceipt(ai, base64, mimeType, 'reprocess'),
+        extractReceipt(ai, base64, mimeType, 'reprocess', makeUsageTracker(supabase, userId)),
         GEMINI_TIMEOUT_MS,
         'Gemini reprocess'
       );

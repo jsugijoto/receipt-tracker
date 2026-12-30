@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError } from '@/lib/gemini';
 import { extractReceipt } from '@/lib/ocr';
+import { makeUsageTracker } from '@/lib/usage';
 
 export const maxDuration = 60;
 
@@ -44,7 +45,7 @@ export async function POST(request: NextRequest) {
     }
 
     const ai = new GoogleGenAI({ apiKey });
-    const parsedData = await extractReceipt(ai, imageBase64, mimeType, 'ocr');
+    const parsedData = await extractReceipt(ai, imageBase64, mimeType, 'ocr', makeUsageTracker(supabase, user.id));
 
     return NextResponse.json({ success: true, data: parsedData });
   } catch (error: any) {

@@ -1,5 +1,6 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { generateContentWithFallback } from '@/lib/gemini';
+import type { UsageTracker } from '@/lib/usage';
 import { reconcileAmounts } from '@/lib/tip';
 
 // Shared receipt extraction used by upload OCR and by reprocessing old
@@ -26,7 +27,8 @@ export async function extractReceipt(
   ai: GoogleGenAI,
   base64: string,
   mimeType: string,
-  label = 'ocr'
+  label = 'ocr',
+  tracker?: UsageTracker
 ): Promise<any> {
   const cleanBase64 = base64.replace(/^data:[^;]+;base64,/, '');
   const response = await generateContentWithFallback(
@@ -94,7 +96,8 @@ export async function extractReceipt(
         },
       },
     },
-    label
+    label,
+    tracker
   );
 
   const parsedData = JSON.parse(response.text?.trim() || '{}');

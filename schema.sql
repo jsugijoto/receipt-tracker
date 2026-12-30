@@ -166,3 +166,31 @@ WHERE i.id = r.id
   AND r.total_amount - i.items_sum - COALESCE(r.tax_amount, 0) <= i.items_sum * 0.6;
 
 NOTIFY pgrst, 'reload schema';
+
+-- 10. AI usage log: one row per Gemini/Gemma request attempt, so the
+-- app can show free-quota headroom in Settings and stop at 95% of each
+-- model's free daily limit. Safe to re-run. Until this runs, tracking
+-- fails open (scans work, counts just don't show).
+CREATE TABLE IF NOT EXISTS public.ai_usage (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,
+  label TEXT,
+  ok BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ai_usage_user_model_created_idx
+  ON public.ai_usage (user_id, model, created_at DESC);
+
+ALTER TABLE public.ai_usage ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view their own ai usage" ON public.ai_usage;
+CREATE POLICY "Users can view their own ai usage"
+  ON public.ai_usage FOR SELECT USING (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can insert their own ai usage" ON public.ai_usage;
+CREATE POLICY "Users can insert their own ai usage"
+  ON public.ai_usage FOR INSERT WITH CHECK (auth.uid() = user_id);
+
+NOTIFY pgrst, 'reload schema';
