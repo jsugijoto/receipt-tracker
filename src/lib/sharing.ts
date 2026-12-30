@@ -80,12 +80,7 @@ export async function setMemberVenmo(
     p_username: username || null,
   });
   if (!rpc.error) return { username };
-  const direct = await supabase
-    .from('collection_members')
-    .update({ venmo_username: username || null })
-    .eq('id', memberId);
-  if (!direct.error) return { username };
-  // Column/RPC missing (pre-migration) or RLS: kept on this device.
+  // Column/RPC missing (pre-migration) or not allowed: this device only.
   return { username, localOnly: true };
 }
 

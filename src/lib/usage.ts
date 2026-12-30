@@ -97,6 +97,17 @@ export function makeUsageTracker(supabase: any, userId: string): UsageTracker {
   return {
     async isExhausted(model) {
       try {
+        // Per-user burst cap on top of the shared daily stop line, so
+        // one account (or a script with a stolen session) cannot burn
+        // the whole group's free quota in an afternoon. Batch decode
+        // of a normal library stays well under this.
+        const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+        const { count: mine } = await supabase
+          .from('ai_usage')
+          .select('*', { count: 'exact', head: true })
+          .eq('user_id', userId)
+          .gte('created_at', hourAgo);
+        if ((mine ?? 0) >= 150) return true;
         const count = await globalUsedToday(supabase, userId, model);
         return count >= Math.floor(freeDailyLimit(model) * QUOTA_STOP_FRACTION);
       } catch {
@@ -105,7 +116,17 @@ export function makeUsageTracker(supabase: any, userId: string): UsageTracker {
     },
     async log(model, label, ok) {
       try {
-        await supabase.from('ai_usage').insert({ user_id: userId, model, label, ok });
+        // RPC-only writes (schema.sql section 16): model allowlist,
+        // server timestamp, burst cap. Direct insert is the
+        // pre-migration fallback.
+        const { error } = await supabase.rpc('log_ai_usage', {
+          p_model: model,
+          p_label: label,
+          p_ok: ok,
+        });
+        if (error) {
+          await supabase.from('ai_usage').insert({ user_id: userId, model, label, ok });
+        }
       } catch {
         // best effort only, never fail a scan over bookkeeping
       }

@@ -136,7 +136,14 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     const fetchSignedUrl = async () => {
       if (receipt.image_url) {
         if (receipt.image_url.startsWith('http')) {
-          setImageSignedUrl(receipt.image_url);
+          // Legacy rows only: trust Supabase hosts, never an
+          // arbitrary stored URL in an img/iframe.
+          try {
+            const u = new URL(receipt.image_url);
+            if (u.protocol === 'https:' && u.hostname.endsWith('.supabase.co')) {
+              setImageSignedUrl(receipt.image_url);
+            }
+          } catch {}
           return;
         }
         const { data } = await supabase.storage

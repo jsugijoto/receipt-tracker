@@ -124,14 +124,14 @@ export async function generateContentWithFallback(
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const response = await ai.models.generateContent({ ...params, config, model } as any);
-        if (tracker) void tracker.log(model, label, true);
+        if (tracker) await tracker.log(model, label, true);
         if (model !== GEMINI_MODEL || attempt > 0) {
           console.log(`[${label}] succeeded on ${model} (attempt ${attempt + 1})`);
         }
         return response;
       } catch (error: any) {
         lastError = error;
-        if (tracker) void tracker.log(model, label, false);
+        if (tracker) await tracker.log(model, label, false);
         if (!isRetryable(error)) throw error;
         const { code } = parseApiError(error);
         console.warn(

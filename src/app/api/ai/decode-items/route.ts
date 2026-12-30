@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError } from '@/lib/gemini';
 import { decodeItemsWithAi } from '@/lib/decode';
 import { makeUsageTracker } from '@/lib/usage';
+import { isAllowedUser, NOT_ALLOWED_MESSAGE } from '@/lib/allowlist';
 
 export const maxDuration = 60;
 
@@ -17,6 +18,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized. Please sign in.' }, { status: 401 });
     }
 
+    if (!(await isAllowedUser(supabase))) {
+      return NextResponse.json({ error: NOT_ALLOWED_MESSAGE }, { status: 403 });
+    }
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -29,7 +33,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { receiptId, vendor_name, category, items, saveToDatabase = false } = body;
 
-    if (!Array.isArray(items) || items.length === 0) {
+    if (!Array.isArray(items) || items.length === 0 || items.length > 200) {
       return NextResponse.json(
         { error: 'At least one line item is required to decode.' },
         { status: 400 }
@@ -39,7 +43,14 @@ export async function POST(request: NextRequest) {
     const ai = new GoogleGenAI({ apiKey });
     const decodedResult = await decodeItemsWithAi(
       ai, vendor_name, category,
-      items.map((it: any) => ({ ...it, source_description: it.raw_description || it.item_description || it.description })),
+      items.map((it: any) => ({
+        id: it.id,
+        item_description: String(it.item_description || '').slice(0, 255),
+        category: String(it.category || '').slice(0, 100),
+        source_description: String(
+          it.raw_description || it.item_description || it.description || ''
+        ).slice(0, 255),
+      })),
       'decode-items', makeUsageTracker(supabase, user.id)
     );
 

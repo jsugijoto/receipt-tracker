@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError } from '@/lib/gemini';
 import { extractReceipt } from '@/lib/ocr';
 import { makeUsageTracker } from '@/lib/usage';
+import { isAllowedUser, NOT_ALLOWED_MESSAGE } from '@/lib/allowlist';
 import { isRestaurantReceipt, needsTipReprocess } from '@/lib/restaurants';
 import { updateReceipt } from '@/lib/receipts';
 
@@ -44,19 +45,23 @@ function mimeFor(receipt: any, blobType?: string): string {
   return 'image/jpeg';
 }
 
-async function downloadImage(supabase: any, receipt: any): Promise<{ base64: string; mimeType: string }> {
-  let blob: Blob;
-  if (String(receipt.image_url).startsWith('http')) {
-    const res = await fetch(receipt.image_url);
-    if (!res.ok) throw new Error(`Couldn't download stored image (${res.status}).`);
-    blob = await res.blob();
-  } else {
-    const { data, error } = await supabase.storage.from('receipts').download(receipt.image_url);
-    if (error || !data) {
-      throw new Error(`Couldn't download stored image${error ? `: ${error.message}` : ''}.`);
-    }
-    blob = data;
+async function downloadImage(
+  supabase: any,
+  receipt: any,
+  userId: string
+): Promise<{ base64: string; mimeType: string }> {
+  // Private storage path in the owner's folder only. Never fetch a
+  // stored URL server-side: that would be an SSRF hole if a receipt
+  // row ever carried an attacker-chosen address.
+  const path = String(receipt.image_url || '');
+  if (!new RegExp(`^${userId}/[A-Za-z0-9._-]+$`).test(path)) {
+    throw new Error("Couldn't download stored image (unexpected path).");
   }
+  const { data, error } = await supabase.storage.from('receipts').download(path);
+  if (error || !data) {
+    throw new Error(`Couldn't download stored image${error ? `: ${error.message}` : ''}.`);
+  }
+  const blob: Blob = data;
   if (blob.size > MAX_IMAGE_BYTES) {
     throw new Error('Stored image is too large to reprocess.');
   }
@@ -89,7 +94,7 @@ async function reprocessReceipts(
         .eq('receipt_id', receipt.id)
         .order('created_at', { ascending: true });
 
-      const { base64, mimeType } = await downloadImage(supabase, receipt);
+      const { base64, mimeType } = await downloadImage(supabase, receipt, userId);
       const parsed = await withTimeout(
         extractReceipt(ai, base64, mimeType, 'reprocess', makeUsageTracker(supabase, userId)),
         GEMINI_TIMEOUT_MS,
@@ -195,6 +200,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized. Please sign in.' }, { status: 401 });
     }
 
+    if (!(await isAllowedUser(supabase))) {
+      return NextResponse.json({ error: NOT_ALLOWED_MESSAGE }, { status: 403 });
+    }
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -204,7 +212,8 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const { receiptIds, force = false } = body;
+    const { force = false } = body;
+    const receiptIds = Array.isArray(body.receiptIds) ? body.receiptIds.slice(0, 1000) : body.receiptIds;
 
     const { data: receipts, error: fetchErr } = await supabase
       .from('receipts')

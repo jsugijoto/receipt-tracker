@@ -3,6 +3,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError, generateContentWithFallback, GEMINI_MODEL_CHAIN } from '@/lib/gemini';
 import { getQuotaStatus, makeUsageTracker } from '@/lib/usage';
+import { isAllowedUser, NOT_ALLOWED_MESSAGE } from '@/lib/allowlist';
 import { buildFacts, deterministicAnswer } from '@/lib/ask';
 
 export const maxDuration = 60;
@@ -42,6 +43,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized. Please sign in.' }, { status: 401 });
     }
 
+    if (!(await isAllowedUser(supabase))) {
+      return NextResponse.json({ error: NOT_ALLOWED_MESSAGE }, { status: 403 });
+    }
     const body = await request.json().catch(() => ({}));
     const question = String(body.question || '').trim().slice(0, 500);
     if (!question) {

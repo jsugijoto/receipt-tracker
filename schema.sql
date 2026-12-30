@@ -667,3 +667,584 @@ CREATE INDEX IF NOT EXISTS receipts_user_date_idx
   ON public.receipts (user_id, transaction_date DESC);
 
 NOTIFY pgrst, 'reload schema';
+
+-- 16. Security hardening for a small invite-only group (about 10
+-- people). RLS policies are permissive-OR, so several rules that
+-- policies cannot express (immutable owner, folder integrity,
+-- member-role changes) are enforced with triggers below. Safe to
+-- re-run. Run this before deploying the matching app code.
+--
+-- Invite-only: public sign-up may stay enabled in Supabase Auth so
+-- friends can create accounts, but a new account cannot create
+-- receipts/folders, upload images, or spend AI quota until its
+-- confirmed email is allowlisted here or invited to a folder.
+CREATE TABLE IF NOT EXISTS public.allowed_emails (
+  email TEXT PRIMARY KEY CHECK (email = lower(email) AND email LIKE '%@%.%'),
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE public.allowed_emails ENABLE ROW LEVEL SECURITY;
+-- No policies on purpose: only security-definer helpers read it.
+REVOKE ALL ON public.allowed_emails FROM PUBLIC, anon, authenticated;
+-- Keep-alive ping only: anon may attempt a head count on receipts;
+-- authenticated-only RLS policies return zero rows to anon.
+GRANT SELECT ON public.receipts TO anon;
+
+INSERT INTO public.allowed_emails (email, note)
+SELECT lower(email), 'existing account at hardening time'
+FROM auth.users
+WHERE email IS NOT NULL AND email LIKE '%@%.%'
+ON CONFLICT (email) DO NOTHING;
+INSERT INTO public.allowed_emails (email, note)
+SELECT DISTINCT lower(email), 'existing folder invite'
+FROM public.collection_members
+WHERE email IS NOT NULL AND email LIKE '%@%.%'
+ON CONFLICT (email) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION public.confirmed_jwt_email()
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE
+    WHEN auth.uid() IS NULL THEN ''
+    ELSE coalesce((
+      SELECT lower(u.email) FROM auth.users u
+      WHERE u.id = auth.uid() AND u.email_confirmed_at IS NOT NULL
+    ), '')
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_allowed_user()
+RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT auth.uid() IS NOT NULL
+     AND public.confirmed_jwt_email() <> ''
+     AND (
+       EXISTS (SELECT 1 FROM public.allowed_emails a
+               WHERE a.email = public.confirmed_jwt_email())
+       OR EXISTS (SELECT 1 FROM public.collection_members m
+                  WHERE lower(coalesce(m.email, '')) = public.confirmed_jwt_email())
+     );
+$$;
+
+-- Membership must never match an anonymous/empty-email JWT.
+CREATE OR REPLACE FUNCTION public.collection_role(cid UUID)
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE
+    WHEN auth.uid() IS NULL THEN NULL
+    WHEN EXISTS (SELECT 1 FROM public.collections c
+                 WHERE c.id = cid AND c.user_id = auth.uid()) THEN 'owner'
+    ELSE (SELECT m.role FROM public.collection_members m
+          WHERE m.collection_id = cid AND m.status = 'accepted'
+            AND (m.user_id = auth.uid()
+                 OR (public.confirmed_jwt_email() <> ''
+                     AND lower(coalesce(m.email, '')) = public.confirmed_jwt_email()))
+          LIMIT 1)
+  END;
+$$;
+
+-- Invites: validate the email, keep existing accounts pending until
+-- they sign in and claim, and never let an editor change an existing
+-- member's role (owner only, via direct member update).
+CREATE OR REPLACE FUNCTION public.invite_to_collection(
+  p_collection UUID, p_email TEXT, p_role TEXT DEFAULT 'editor',
+  p_claim_member_id UUID DEFAULT NULL
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_email TEXT := lower(trim(coalesce(p_email, '')));
+  v_user UUID;
+  v_row public.collection_members;
+  v_existing public.collection_members;
+BEGIN
+  IF public.collection_role(p_collection) NOT IN ('owner', 'editor') THEN
+    RAISE EXCEPTION 'Only folder owners/editors can invite';
+  END IF;
+  IF p_role NOT IN ('editor', 'viewer') THEN
+    RAISE EXCEPTION 'Role must be editor or viewer';
+  END IF;
+  IF v_email !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' OR length(v_email) > 254 THEN
+    RAISE EXCEPTION 'Enter a valid email address';
+  END IF;
+  SELECT id INTO v_user FROM auth.users WHERE lower(email) = v_email LIMIT 1;
+  IF p_claim_member_id IS NOT NULL THEN
+    UPDATE public.collection_members
+    SET email = v_email, user_id = v_user, is_guest = false, role = p_role,
+        status = 'pending', invited_by = auth.uid()
+    WHERE id = p_claim_member_id AND collection_id = p_collection AND is_guest
+    RETURNING * INTO v_row;
+    IF v_row.id IS NOT NULL THEN RETURN to_jsonb(v_row); END IF;
+  END IF;
+  SELECT * INTO v_existing FROM public.collection_members
+  WHERE collection_id = p_collection AND lower(coalesce(email, '')) = v_email
+  LIMIT 1;
+  IF v_existing.id IS NOT NULL THEN
+    -- Already a member/invitee: editors cannot promote or demote.
+    IF public.collection_role(p_collection) = 'owner'
+       AND v_existing.role <> 'owner' THEN
+      UPDATE public.collection_members SET role = p_role
+      WHERE id = v_existing.id RETURNING * INTO v_row;
+      RETURN to_jsonb(v_row);
+    END IF;
+    RETURN to_jsonb(v_existing);
+  END IF;
+  INSERT INTO public.collection_members
+    (collection_id, user_id, email, role, status, invited_by)
+  VALUES (p_collection, v_user, v_email, p_role, 'pending', auth.uid())
+  RETURNING * INTO v_row;
+  RETURN to_jsonb(v_row);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.add_guest_to_collection(
+  p_collection UUID, p_name TEXT
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_row public.collection_members;
+BEGIN
+  IF public.collection_role(p_collection) NOT IN ('owner', 'editor') THEN
+    RAISE EXCEPTION 'Only folder owners/editors can add guests';
+  END IF;
+  IF length(trim(coalesce(p_name, ''))) NOT BETWEEN 1 AND 80 THEN
+    RAISE EXCEPTION 'Guest name must be 1-80 characters';
+  END IF;
+  INSERT INTO public.collection_members
+    (collection_id, display_name, is_guest, role, status, invited_by)
+  VALUES (p_collection, trim(p_name), true, 'viewer', 'accepted', auth.uid())
+  RETURNING * INTO v_row;
+  RETURN to_jsonb(v_row);
+END;
+$$;
+
+-- Claim only with a confirmed email matching the invite.
+CREATE OR REPLACE FUNCTION public.accept_pending_invites()
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE n INTEGER;
+BEGIN
+  IF auth.uid() IS NULL OR public.confirmed_jwt_email() = '' THEN
+    RETURN 0;
+  END IF;
+  UPDATE public.collection_members
+  SET user_id = auth.uid(), status = 'accepted'
+  WHERE status = 'pending'
+    AND lower(coalesce(email, '')) = public.confirmed_jwt_email();
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$;
+
+-- Display name: only my own member rows, only that column.
+CREATE OR REPLACE FUNCTION public.set_my_display_name(p_name TEXT)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_name TEXT := left(trim(coalesce(p_name, '')), 60);
+BEGIN
+  IF auth.uid() IS NULL OR v_name = '' THEN
+    RAISE EXCEPTION 'Name cannot be empty';
+  END IF;
+  UPDATE public.collection_members SET display_name = v_name
+  WHERE user_id = auth.uid()
+     OR (public.confirmed_jwt_email() <> ''
+         AND lower(coalesce(email, '')) = public.confirmed_jwt_email());
+  RETURN v_name;
+END;
+$$;
+
+-- AI usage rows are written only through this RPC: model allowlist,
+-- server timestamp, and a per-user burst cap so fake rows cannot be
+-- used to exhaust the shared free quota.
+CREATE OR REPLACE FUNCTION public.log_ai_usage(
+  p_model TEXT, p_label TEXT, p_ok BOOLEAN
+) RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN false; END IF;
+  IF p_model NOT IN ('gemini-3.5-flash-lite', 'gemini-3.1-flash-lite',
+                     'gemma-4-26b-a4b-it', 'gemini-3.6-flash') THEN
+    RETURN false;
+  END IF;
+  IF (SELECT count(*) FROM public.ai_usage
+      WHERE user_id = auth.uid() AND created_at > now() - interval '60 seconds') >= 30 THEN
+    RETURN false;
+  END IF;
+  INSERT INTO public.ai_usage (user_id, model, label, ok, created_at)
+  VALUES (auth.uid(), p_model, left(coalesce(p_label, ''), 40), coalesce(p_ok, true), now());
+  RETURN true;
+END;
+$$;
+
+-- Policy tightening.
+DROP POLICY IF EXISTS "Invitees accept own invite" ON public.collection_members;
+DROP POLICY IF EXISTS "Users can insert their own ai usage" ON public.ai_usage;
+
+DROP POLICY IF EXISTS "Users can insert their own receipts" ON public.receipts;
+CREATE POLICY "Users can insert their own receipts" ON public.receipts
+  FOR INSERT TO authenticated
+  WITH CHECK (auth.uid() = user_id AND public.is_allowed_user());
+DROP POLICY IF EXISTS "Editors add folder receipts" ON public.receipts;
+CREATE POLICY "Editors add folder receipts" ON public.receipts
+  FOR INSERT TO authenticated
+  WITH CHECK (user_id = auth.uid() AND collection_id IS NOT NULL
+              AND public.can_edit_collection(collection_id)
+              AND public.is_allowed_user());
+
+DROP POLICY IF EXISTS "Owners manage own collections" ON public.collections;
+CREATE POLICY "Owners manage own collections" ON public.collections
+  FOR ALL TO authenticated
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id AND public.is_allowed_user());
+
+DROP POLICY IF EXISTS "Members view folder members" ON public.collection_members;
+CREATE POLICY "Members view folder members" ON public.collection_members
+  FOR SELECT TO authenticated
+  USING (public.is_collection_member(collection_id)
+         OR (public.confirmed_jwt_email() <> ''
+             AND lower(coalesce(email, '')) = public.confirmed_jwt_email()));
+
+DROP POLICY IF EXISTS "Users can upload their own receipt images" ON storage.objects;
+CREATE POLICY "Users can upload their own receipt images" ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (bucket_id = 'receipts'
+              AND (storage.foldername(name))[1] = auth.uid()::text
+              AND public.is_allowed_user());
+-- Shared-folder members can view that folder's receipt images
+-- (previously only the uploader could, so shared photos were broken).
+DROP POLICY IF EXISTS "Members read folder receipt images" ON storage.objects;
+CREATE POLICY "Members read folder receipt images" ON storage.objects
+  FOR SELECT TO authenticated
+  USING (bucket_id = 'receipts' AND EXISTS (
+    SELECT 1 FROM public.receipts r
+    WHERE r.image_url = storage.objects.name
+      AND r.collection_id IS NOT NULL
+      AND public.is_collection_member(r.collection_id)
+  ));
+
+-- Private bucket, receipt-sized files only.
+UPDATE storage.buckets
+SET public = false,
+    file_size_limit = 10485760,
+    allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp',
+                               'image/heic', 'image/heif', 'application/pdf']
+WHERE id = 'receipts';
+
+-- Every app policy is authenticated-only; anon gets RLS-empty
+-- results (the keep-alive ping still works) and no table grants.
+DO $$
+DECLARE p RECORD;
+BEGIN
+  FOR p IN SELECT schemaname, tablename, policyname FROM pg_policies
+           WHERE schemaname = 'public'
+              OR (schemaname = 'storage' AND tablename = 'objects')
+  LOOP
+    EXECUTE format('ALTER POLICY %I ON %I.%I TO authenticated',
+                   p.policyname, p.schemaname, p.tablename);
+  END LOOP;
+END $$;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+REVOKE ALL ON public.allowed_emails FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE ALL ON TABLES FROM PUBLIC, anon;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated;
+
+-- Trigger guards for invariants permissive policies cannot express.
+CREATE OR REPLACE FUNCTION public.guard_collection_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;
+  NEW.name := left(trim(coalesce(NEW.name, '')), 120);
+  IF NEW.name = '' THEN RAISE EXCEPTION 'Folder name cannot be empty'; END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.kind = 'single' THEN
+      -- Only ensure_single_receipt_collection creates these.
+      IF NOT EXISTS (SELECT 1 FROM public.receipts r
+                     WHERE r.id = NEW.single_receipt_id AND r.user_id = NEW.user_id) THEN
+        RAISE EXCEPTION 'Invalid split group';
+      END IF;
+    ELSIF NEW.user_id IS DISTINCT FROM auth.uid() THEN
+      RAISE EXCEPTION 'Folder owner must be the signed-in user';
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- Owner, kind, and split target never change through the API;
+  -- editors may only rename.
+  IF NEW.user_id IS DISTINCT FROM OLD.user_id
+     OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.single_receipt_id IS DISTINCT FROM OLD.single_receipt_id THEN
+    RAISE EXCEPTION 'Folder ownership cannot be changed';
+  END IF;
+  IF auth.uid() IS DISTINCT FROM OLD.user_id
+     AND (NEW.emoji IS DISTINCT FROM OLD.emoji
+          OR NEW.created_at IS DISTINCT FROM OLD.created_at) THEN
+    RAISE EXCEPTION 'Editors can only rename a folder';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_receipt_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;
+  IF TG_OP = 'INSERT' AND NEW.user_id IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'Receipt owner must be the signed-in user';
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.user_id IS DISTINCT FROM OLD.user_id THEN
+    RAISE EXCEPTION 'Receipt ownership cannot be changed';
+  END IF;
+  -- Filing into a folder requires edit rights there (the plain
+  -- own-receipt insert/update policies alone would allow filing
+  -- into someone else's folder).
+  IF NEW.collection_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.collection_id IS DISTINCT FROM OLD.collection_id)
+     AND NOT public.can_edit_collection(NEW.collection_id) THEN
+    RAISE EXCEPTION 'You cannot file receipts in that folder';
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.collection_id IS NULL AND OLD.collection_id IS NOT NULL
+     AND auth.uid() IS DISTINCT FROM OLD.user_id
+     AND NOT public.can_edit_collection(OLD.collection_id) THEN
+    RAISE EXCEPTION 'You cannot remove that receipt from its folder';
+  END IF;
+  -- Payer must belong to the receipt's folder; clear stale payer
+  -- when moving between folders instead of failing the move.
+  IF NEW.paid_by_member_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.collection_members m
+    WHERE m.id = NEW.paid_by_member_id AND m.collection_id = NEW.collection_id
+  ) THEN
+    NEW.paid_by_member_id := NULL;
+    NEW.paid_by_email := NULL;
+    NEW.paid_by := NULL;
+  END IF;
+  -- Stored image is a private storage path in the owner's folder,
+  -- never an arbitrary URL (blocks stored-URL/SSRF tricks).
+  IF NEW.image_url IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.image_url IS DISTINCT FROM OLD.image_url)
+     AND NEW.image_url !~ ('^' || NEW.user_id::text || '/[A-Za-z0-9._-]+$') THEN
+    RAISE EXCEPTION 'Invalid receipt image path';
+  END IF;
+  IF length(coalesce(NEW.notes, '')) > 10000
+     OR pg_column_size(coalesce(NEW.raw_ocr_json, '{}'::jsonb)) > 262144 THEN
+    RAISE EXCEPTION 'Receipt data is too large';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_member_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_owner UUID;
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;
+  IF NEW.email IS NOT NULL THEN
+    NEW.email := lower(trim(NEW.email));
+    IF NEW.email !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' THEN
+      RAISE EXCEPTION 'Enter a valid email address';
+    END IF;
+  END IF;
+  IF NEW.display_name IS NOT NULL THEN
+    NEW.display_name := left(trim(NEW.display_name), 80);
+  END IF;
+  SELECT user_id INTO v_owner FROM public.collections WHERE id = NEW.collection_id;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.role = 'owner' AND (NEW.user_id IS DISTINCT FROM v_owner OR NEW.is_guest) THEN
+      RAISE EXCEPTION 'Only the folder creator can be its owner';
+    END IF;
+    IF NEW.is_guest AND (NEW.email IS NOT NULL OR NEW.user_id IS NOT NULL) THEN
+      RAISE EXCEPTION 'Guests have no account or email';
+    END IF;
+    IF NEW.status = 'pending' AND NEW.email IS NULL THEN
+      RAISE EXCEPTION 'Pending invites need an email';
+    END IF;
+    IF NEW.status = 'accepted' AND NOT NEW.is_guest AND NEW.user_id IS NULL THEN
+      RAISE EXCEPTION 'Accepted members need an account';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.collection_id IS DISTINCT FROM OLD.collection_id THEN
+    RAISE EXCEPTION 'Members cannot move between folders';
+  END IF;
+  -- Claim transition (accept_pending_invites / guest claim): only
+  -- identity fields move, and only to the confirmed signed-in email
+  -- or by a folder owner/editor claiming a guest for an invitee.
+  IF (NEW.email IS DISTINCT FROM OLD.email
+      OR NEW.user_id IS DISTINCT FROM OLD.user_id
+      OR NEW.is_guest IS DISTINCT FROM OLD.is_guest
+      OR NEW.status IS DISTINCT FROM OLD.status)
+     AND NOT (
+       (OLD.status = 'pending' AND NEW.status = 'accepted'
+        AND NEW.user_id = auth.uid()
+        AND lower(coalesce(NEW.email, '')) = public.confirmed_jwt_email()
+        AND NEW.role = OLD.role AND NEW.is_guest = OLD.is_guest)
+       OR (OLD.is_guest AND NOT NEW.is_guest AND NEW.status = 'pending'
+           AND public.collection_role(OLD.collection_id) IN ('owner', 'editor'))
+     ) THEN
+    RAISE EXCEPTION 'Member identity cannot be changed';
+  END IF;
+  IF NEW.role IS DISTINCT FROM OLD.role THEN
+    IF OLD.role = 'owner' OR NEW.role = 'owner' THEN
+      RAISE EXCEPTION 'Folder ownership cannot be transferred';
+    END IF;
+    -- Role changes: folder owner only, except the guest-claim above.
+    IF auth.uid() IS DISTINCT FROM v_owner
+       AND NOT (OLD.is_guest AND NOT NEW.is_guest AND NEW.status = 'pending'
+                AND public.collection_role(OLD.collection_id) IN ('owner', 'editor')) THEN
+      RAISE EXCEPTION 'Only the folder owner can change roles';
+    END IF;
+  END IF;
+  -- Non-owners may only change their own display name / Venmo.
+  IF auth.uid() IS DISTINCT FROM v_owner
+     AND public.collection_role(OLD.collection_id) NOT IN ('owner', 'editor')
+     AND OLD.user_id IS DISTINCT FROM auth.uid()
+     AND lower(coalesce(OLD.email, '')) <> public.confirmed_jwt_email() THEN
+    RAISE EXCEPTION 'You cannot edit that member';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_member_delete()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  -- The owner row goes away only with the folder itself (cascade:
+  -- the collection row is already gone by then).
+  IF auth.uid() IS NOT NULL AND OLD.role = 'owner'
+     AND EXISTS (SELECT 1 FROM public.collections WHERE id = OLD.collection_id) THEN
+    RAISE EXCEPTION 'The folder owner cannot be removed';
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_split_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_member public.collection_members;
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;
+  IF NEW.share_amount < 0 OR NEW.share_amount > 100000 THEN
+    RAISE EXCEPTION 'Invalid share amount';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.receipts r
+                 WHERE r.id = NEW.receipt_id AND r.collection_id = NEW.collection_id) THEN
+    RAISE EXCEPTION 'Split receipt is not in that folder';
+  END IF;
+  IF NEW.member_id IS NOT NULL THEN
+    SELECT * INTO v_member FROM public.collection_members WHERE id = NEW.member_id;
+    IF v_member.id IS NULL OR v_member.collection_id IS DISTINCT FROM NEW.collection_id THEN
+      RAISE EXCEPTION 'Split member is not in that folder';
+    END IF;
+    NEW.user_id := v_member.user_id;
+    NEW.email := v_member.email;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_settlement_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_from public.collection_members; v_to public.collection_members;
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;
+  IF NEW.amount <= 0 OR NEW.amount > 100000 THEN
+    RAISE EXCEPTION 'Invalid settlement amount';
+  END IF;
+  SELECT * INTO v_from FROM public.collection_members WHERE id = NEW.from_member_id;
+  SELECT * INTO v_to FROM public.collection_members WHERE id = NEW.to_member_id;
+  IF v_from.id IS NULL OR v_to.id IS NULL
+     OR v_from.collection_id IS DISTINCT FROM NEW.collection_id
+     OR v_to.collection_id IS DISTINCT FROM NEW.collection_id
+     OR NEW.from_member_id = NEW.to_member_id THEN
+    RAISE EXCEPTION 'Settlement members must both be in that folder';
+  END IF;
+  NEW.from_email := v_from.email;
+  NEW.to_email := v_to.email;
+  NEW.created_by := auth.uid();
+  NEW.note := left(coalesce(NEW.note, ''), 200);
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_profile_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;
+  IF NEW.id IS DISTINCT FROM auth.uid() THEN
+    RAISE EXCEPTION 'You can only edit your own profile';
+  END IF;
+  NEW.email := nullif(public.confirmed_jwt_email(), '');
+  NEW.display_name := left(trim(coalesce(NEW.display_name, '')), 60);
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_item_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' AND NEW.receipt_id IS DISTINCT FROM OLD.receipt_id THEN
+    RAISE EXCEPTION 'Line items cannot move between receipts';
+  END IF;
+  IF abs(coalesce(NEW.total_price, 0)) > 100000
+     OR abs(coalesce(NEW.quantity, 0)) > 10000 THEN
+    RAISE EXCEPTION 'Invalid line item amount';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS guard_collection_write ON public.collections;
+CREATE TRIGGER guard_collection_write
+  BEFORE INSERT OR UPDATE ON public.collections
+  FOR EACH ROW EXECUTE FUNCTION public.guard_collection_write();
+DROP TRIGGER IF EXISTS guard_receipt_write ON public.receipts;
+CREATE TRIGGER guard_receipt_write
+  BEFORE INSERT OR UPDATE ON public.receipts
+  FOR EACH ROW EXECUTE FUNCTION public.guard_receipt_write();
+DROP TRIGGER IF EXISTS guard_member_write ON public.collection_members;
+CREATE TRIGGER guard_member_write
+  BEFORE INSERT OR UPDATE ON public.collection_members
+  FOR EACH ROW EXECUTE FUNCTION public.guard_member_write();
+DROP TRIGGER IF EXISTS guard_member_delete ON public.collection_members;
+CREATE TRIGGER guard_member_delete
+  BEFORE DELETE ON public.collection_members
+  FOR EACH ROW EXECUTE FUNCTION public.guard_member_delete();
+DROP TRIGGER IF EXISTS guard_split_write ON public.receipt_splits;
+CREATE TRIGGER guard_split_write
+  BEFORE INSERT OR UPDATE ON public.receipt_splits
+  FOR EACH ROW EXECUTE FUNCTION public.guard_split_write();
+DROP TRIGGER IF EXISTS guard_settlement_write ON public.settlements;
+CREATE TRIGGER guard_settlement_write
+  BEFORE INSERT OR UPDATE ON public.settlements
+  FOR EACH ROW EXECUTE FUNCTION public.guard_settlement_write();
+DROP TRIGGER IF EXISTS guard_profile_write ON public.profiles;
+CREATE TRIGGER guard_profile_write
+  BEFORE INSERT OR UPDATE ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.guard_profile_write();
+DROP TRIGGER IF EXISTS guard_item_write ON public.receipt_items;
+CREATE TRIGGER guard_item_write
+  BEFORE INSERT OR UPDATE ON public.receipt_items
+  FOR EACH ROW EXECUTE FUNCTION public.guard_item_write();
+
+-- RPCs/helpers: authenticated only, never anon/public.
+REVOKE ALL ON FUNCTION public.collection_role(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.is_collection_member(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.can_edit_collection(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.invite_to_collection(UUID, TEXT, TEXT, UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.add_guest_to_collection(UUID, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.accept_pending_invites() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.set_member_venmo(UUID, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ensure_single_receipt_collection(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.ai_usage_today(TEXT, TIMESTAMPTZ) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.confirmed_jwt_email() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.is_allowed_user() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.set_my_display_name(TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.log_ai_usage(TEXT, TEXT, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.collection_role(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_collection_member(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_edit_collection(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.invite_to_collection(UUID, TEXT, TEXT, UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.add_guest_to_collection(UUID, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.accept_pending_invites() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.set_member_venmo(UUID, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ensure_single_receipt_collection(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ai_usage_today(TEXT, TIMESTAMPTZ) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.confirmed_jwt_email() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_allowed_user() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.set_my_display_name(TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.log_ai_usage(TEXT, TEXT, BOOLEAN) TO authenticated;
+
+NOTIFY pgrst, 'reload schema';

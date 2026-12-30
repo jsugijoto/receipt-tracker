@@ -43,16 +43,15 @@ export async function saveDisplayName(
     await supabase
       .from('profiles')
       .upsert({ id: user.id, email: user.email || null, display_name: name });
-    await supabase
-      .from('collection_members')
-      .update({ display_name: name })
-      .eq('user_id', user.id);
-    if (user.email) {
+    const { error: rpcError } = await supabase.rpc('set_my_display_name', {
+      p_name: name,
+    });
+    if (rpcError) {
+      // Pre-migration fallback.
       await supabase
         .from('collection_members')
         .update({ display_name: name })
-        .ilike('email', user.email)
-        .is('user_id', null);
+        .eq('user_id', user.id);
     }
   }
   return { name };
@@ -65,12 +64,10 @@ export async function syncMyDisplayName(supabase: any, user: any): Promise<strin
     await saveDisplayName(supabase, user, name).catch(() => null);
   } else if (user?.id) {
     // Keep member rows in step even if name was set on another device.
-    await supabase
-      .from('collection_members')
-      .update({ display_name: name })
-      .eq('user_id', user.id)
-      .neq('display_name', name)
-      .then(() => null, () => null);
+    await supabase.rpc('set_my_display_name', { p_name: name }).then(
+      () => null,
+      () => null
+    );
   }
   return name;
 }

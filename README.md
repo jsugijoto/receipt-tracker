@@ -125,3 +125,24 @@ Password and email sign-in link remain as fallback. Passkeys sync via
 iCloud Keychain / Google Password Manager. iPhone: register from the
 installed app or Safari on the same domain; if no prompt in the
 installed app, register in Safari and it syncs over.
+
+---
+
+## Security notes (invite-only, free tier)
+
+- Run every `schema.sql` section in order; section 16 is the
+  hardening pass (invite-only allowlist, RLS trigger guards,
+  private bucket size/type limits, authenticated-only policies).
+- A new account cannot create receipts/folders, upload images, or
+  use AI until its confirmed email is in `allowed_emails` or it is
+  invited to a folder. Add a friend without a folder invite in the
+  Supabase SQL editor:
+  `insert into public.allowed_emails(email) values ('friend@example.com');`
+- In Supabase Auth settings keep **Confirm email** on. Disabling
+  public sign-ups entirely is stronger still, but then friends
+  cannot self-register after an invite.
+- `GEMINI_API_KEY` is server-only; never prefix it with
+  `NEXT_PUBLIC_`. The Supabase anon key is public by design, RLS is
+  the boundary. There is no service-role key in the app.
+- Revoke any Supabase personal access token used for migrations
+  once they are done; it is account-wide admin.

@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError } from '@/lib/gemini';
 import { makeUsageTracker } from '@/lib/usage';
+import { isAllowedUser, NOT_ALLOWED_MESSAGE } from '@/lib/allowlist';
 import { decodeItemsWithAi } from '@/lib/decode';
 import { receiptNeedsDecode } from '@/lib/decodeDetect';
 
@@ -205,6 +206,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized. Please sign in.' }, { status: 401 });
     }
 
+    if (!(await isAllowedUser(supabase))) {
+      return NextResponse.json({ error: NOT_ALLOWED_MESSAGE }, { status: 403 });
+    }
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -214,7 +218,8 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const { receiptIds, forceAll = false, async: asyncMode = false, runId } = body;
+    const { forceAll = false, async: asyncMode = false, runId } = body;
+    const receiptIds = Array.isArray(body.receiptIds) ? body.receiptIds.slice(0, 1000) : body.receiptIds;
 
     // 2. Query target receipts. No count cap: Decode All means ALL
     // past receipts. Page through in chunks so PostgREST's row cap

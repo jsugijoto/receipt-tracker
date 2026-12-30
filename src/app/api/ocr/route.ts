@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server';
 import { friendlyGeminiError } from '@/lib/gemini';
 import { extractReceipt } from '@/lib/ocr';
 import { makeUsageTracker } from '@/lib/usage';
+import { isAllowedUser, NOT_ALLOWED_MESSAGE } from '@/lib/allowlist';
 
 export const maxDuration = 60;
 
@@ -19,6 +20,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized. Please sign in.' }, { status: 401 });
     }
 
+    if (!(await isAllowedUser(supabase))) {
+      return NextResponse.json({ error: NOT_ALLOWED_MESSAGE }, { status: 403 });
+    }
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
@@ -30,7 +34,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { imageBase64, mimeType = 'image/jpeg' } = body;
 
-    if (!imageBase64) {
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
       return NextResponse.json({ error: 'Image data is required.' }, { status: 400 });
     }
     if (!/^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/.test(mimeType)) {
