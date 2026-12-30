@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest) {
   try {
     // 1. Verify Authentication
@@ -26,6 +28,16 @@ export async function POST(request: NextRequest) {
 
     if (!imageBase64) {
       return NextResponse.json({ error: 'Image data is required.' }, { status: 400 });
+    }
+    if (!/^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/.test(mimeType)) {
+      return NextResponse.json({ error: `Unsupported file type: ${mimeType}` }, { status: 400 });
+    }
+    // Vercel caps request bodies at 4.5 MB; fail with JSON instead of a platform 413 page
+    if (imageBase64.length > 4_000_000) {
+      return NextResponse.json(
+        { error: 'File is too large. Try a smaller photo or PDF (under 3 MB).' },
+        { status: 413 }
+      );
     }
 
     // Strip data URL prefix if present (supports image/* and application/pdf)
@@ -132,9 +144,12 @@ Analyze this receipt or invoice document (image or PDF) and extract:
     });
   } catch (error: any) {
     console.error('Gemini OCR Error:', error);
-    return NextResponse.json(
-      { error: error?.message || 'Failed to process receipt with Gemini OCR.' },
-      { status: 500 }
-    );
+    const msg = String(error?.message || '');
+    const friendly = /api key|API_KEY_INVALID|permission/i.test(msg)
+      ? 'Gemini API key problem on the server. Check GEMINI_API_KEY in Vercel / Google AI Studio.'
+      : /quota|rate|429|RESOURCE_EXHAUSTED/i.test(msg)
+        ? 'Gemini quota or rate limit hit. Wait a minute and try again.'
+        : msg || 'Failed to process receipt with Gemini OCR.';
+    return NextResponse.json({ error: friendly }, { status: 500 });
   }
 }

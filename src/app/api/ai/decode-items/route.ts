@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest) {
   try {
     // 1. Verify Authentication

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
+import { postJson } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -145,12 +146,7 @@ export default function DashboardPage() {
     setIsBatchDecoding(true);
     setBatchDecodeMessage(null);
     try {
-      const res = await fetch('/api/ai/batch-decode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ limit: 50 }),
-      });
-      const json = await res.json();
+      const { res: res, json: json } = await postJson('/api/ai/batch-decode', { limit: 50 });
       if (!res.ok || !json.success) throw new Error(json.error || 'Batch decode failed');
 
       if (json.processedCount === 0) {
