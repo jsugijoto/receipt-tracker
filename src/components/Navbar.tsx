@@ -125,11 +125,13 @@ export default function Navbar() {
 
     {/* Mobile bottom tab bar. Kept outside the backdrop-blur header:
         backdrop-filter makes an ancestor the containing block for fixed
-        descendants, which clipped/misplaced this bar. The grid's top
-        padding reserves room inside the bar for the raised Snap circle
-        (incl. its ring) so it can never be cut off. */}
+        descendants, which clipped/misplaced this bar. Every tab shares
+        the same fixed-height icon zone, so the plain icons sit higher
+        and their optical centers line up with the Snap circle, and all
+        four labels share a baseline. The Snap circle overflows its
+        zone evenly (4px top/bottom) but stays inside the bar. */}
     <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 overflow-visible bg-[#faf6ec]/95 backdrop-blur-md border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-4 pt-4 overflow-visible">
+        <div className="grid grid-cols-4 overflow-visible">
           {[
             { href: '/', label: 'Home', Icon: LayoutDashboard },
             { href: '/analytics', label: 'Analytics', Icon: BarChart2 },
@@ -139,7 +141,7 @@ export default function Navbar() {
             <Link
               key={href}
               href={href}
-              className={`flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1 text-[11px] font-medium transition ${
+              className={`flex flex-col items-center pt-2 pb-1.5 text-[11px] leading-[14px] font-medium transition ${
                 pathname === href
                   ? href === '/upload'
                     ? 'text-emerald-700'
@@ -147,14 +149,16 @@ export default function Navbar() {
                   : 'text-slate-500 active:text-slate-900'
               }`}
             >
-              {href === '/upload' ? (
-                <span className="relative z-10 flex shrink-0 items-center justify-center w-11 h-11 -mt-4 rounded-full bg-emerald-600 text-white shadow-md ring-[3px] ring-[#faf6ec]">
+              <span className="flex h-9 items-center justify-center">
+                {href === '/upload' ? (
+                  <span className="relative z-10 flex shrink-0 items-center justify-center w-11 h-11 rounded-full bg-emerald-600 text-white shadow-md ring-[3px] ring-[#faf6ec]">
+                    <Icon className="w-5 h-5" />
+                  </span>
+                ) : (
                   <Icon className="w-5 h-5" />
-                </span>
-              ) : (
-                <Icon className="w-5 h-5" />
-              )}
-              <span className={href === '/upload' ? '-mt-[3px]' : undefined}>{label}</span>
+                )}
+              </span>
+              <span className="mt-0.5">{label}</span>
             </Link>
           ))}
         </div>
