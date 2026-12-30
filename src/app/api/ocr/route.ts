@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
+import { GEMINI_MODEL } from '@/lib/gemini';
 
 export const maxDuration = 60;
 
@@ -65,7 +66,7 @@ Analyze this receipt or invoice document (image or PDF) and extract:
 7. A concise 1-2 sentence overall summary of what was purchased (e.g. "Purchased pantry cooking essentials and fresh organic produce at Costco.").`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+      model: GEMINI_MODEL,
       contents: [
         {
           role: 'user',
@@ -81,6 +82,7 @@ Analyze this receipt or invoice document (image or PDF) and extract:
         },
       ],
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,

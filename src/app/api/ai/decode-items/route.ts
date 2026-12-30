@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
+import { GEMINI_MODEL } from '@/lib/gemini';
 
 export const maxDuration = 60;
 
@@ -71,7 +72,7 @@ TASKS:
    - 2 to 4 concise bullet points summarizing the main items bought.`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+      model: GEMINI_MODEL,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse, after } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
+import { GEMINI_MODEL } from '@/lib/gemini';
 
 export const maxDuration = 300;
 
@@ -116,7 +117,7 @@ TASKS:
   try {
     const response = await withTimeout(
       ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+      model: GEMINI_MODEL,
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
         // Decoding register codes doesn't need deep reasoning;
