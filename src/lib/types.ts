@@ -21,6 +21,10 @@ export interface Receipt {
   raw_ocr_json?: any;
   notes?: string | null;
   tags?: string[] | null;
+  collection_id?: string | null;
+  paid_by?: string | null;
+  paid_by_email?: string | null;
+  paid_by_member_id?: string | null;
   created_at: string;
   items?: ReceiptItem[];
 }

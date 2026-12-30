@@ -10,6 +10,8 @@ import { insertReceipt } from '@/lib/receipts';
 import { findDuplicates, hashFile, type DuplicateMatch } from '@/lib/duplicates';
 import type { Receipt } from '@/lib/types';
 import TagInput from '@/components/TagInput';
+import CollectionPicker from '@/components/CollectionPicker';
+import { fetchCollections, type Collection } from '@/lib/collections';
 import {
   Camera,
   Upload,
@@ -47,6 +49,13 @@ export default function UploadPage() {
   const [parsedData, setParsedData] = useState<OCRParsedResult | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [tags, setTags] = useState<string[]>([]);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionId, setCollectionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchCollections(supabase).then(setCollections);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [isClarifyingItems, setIsClarifyingItems] = useState(false);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [existingReceipts, setExistingReceipts] = useState<Receipt[]>([]);
@@ -375,6 +384,9 @@ export default function UploadPage() {
           category: parsedData.category || 'General',
           notes: parsedData.notes || null,
           tags: tags.length > 0 ? tags : null,
+          collection_id: collectionId,
+          paid_by: collectionId ? user.id : null,
+          paid_by_email: collectionId ? user.email : null,
           image_url: fileName,
           // New uploads are scanned tip-aware, mark them so the
           // reprocess banner never asks to redo them.
@@ -730,6 +742,19 @@ export default function UploadPage() {
                     <option value="General">General / Other</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                  Folder / Collection
+                </label>
+                <CollectionPicker
+                  collections={collections}
+                  value={collectionId}
+                  onChange={setCollectionId}
+                  onCollectionsChange={setCollections}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">One folder per receipt, e.g. a Japan trip. Tags below stay flexible.</p>
               </div>
 
               <div>

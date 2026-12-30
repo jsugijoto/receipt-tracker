@@ -7,6 +7,16 @@ import { createClient } from '@/lib/supabase/client';
 import { updateReceipt, getReceiptTags } from '@/lib/receipts';
 import { displayTip, getTipAmount } from '@/lib/tip';
 import TagInput from '@/components/TagInput';
+import CollectionPicker from '@/components/CollectionPicker';
+import { fetchCollections, getReceiptCollectionId, type Collection } from '@/lib/collections';
+import ItemAssignment from '@/components/ItemAssignment';
+import {
+  fetchMembers,
+  saveSplits,
+  memberLabel,
+  type CollectionMember,
+} from '@/lib/sharing';
+import { computeItemShares, type ItemAssignments } from '@/lib/itemSplit';
 import {
   X,
   Calendar,
@@ -26,6 +36,7 @@ import {
   HelpCircle,
   Eye,
   ListFilter,
+  Folder,
 } from 'lucide-react';
 
 interface Props {
@@ -33,9 +44,11 @@ interface Props {
   onClose: () => void;
   onDeleted: (receiptId: string) => void;
   onUpdated?: (updatedReceipt: Receipt) => void;
+  collections?: Collection[];
+  onCollectionsChange?: (collections: Collection[]) => void;
 }
 
-export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpdated }: Props) {
+export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpdated, collections: collectionsProp, onCollectionsChange }: Props) {
   const supabase = createClient();
 
   const [items, setItems] = useState<ReceiptItem[]>([]);
@@ -53,6 +66,11 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
   const [editTip, setEditTip] = useState<number>(0);
   const [editCategory, setEditCategory] = useState('');
   const [editTags, setEditTags] = useState<string[]>([]);
+  const [collections, setCollections] = useState<Collection[]>(collectionsProp || []);
+  const [editCollectionId, setEditCollectionId] = useState<string | null>(null);
+  const [folderMembers, setFolderMembers] = useState<CollectionMember[]>([]);
+  const [itemAssignments, setItemAssignments] = useState<ItemAssignments>([]);
+  const [paidByMemberId, setPaidByMemberId] = useState<string | null>(null);
   const [editItems, setEditItems] = useState<ReceiptItem[]>([]);
 
   // AI Item Decoding States
@@ -76,6 +94,13 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setEditTip(getTipAmount(receipt));
     setEditCategory(receipt.category || 'General');
     setEditTags(getReceiptTags(receipt));
+    setEditCollectionId(getReceiptCollectionId(receipt));
+    setPaidByMemberId(receipt.paid_by_member_id || null);
+    setItemAssignments(
+      Array.isArray(receipt.raw_ocr_json?.item_assignments)
+        ? receipt.raw_ocr_json.item_assignments
+        : []
+    );
     setSavedDecodedSuccess(false);
     setDecodeError(null);
 
@@ -123,7 +148,18 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
 
     fetchItems();
     fetchSignedUrl();
+    if (collectionsProp) setCollections(collectionsProp);
+    else fetchCollections(supabase).then(setCollections);
   }, [receipt, supabase]);
+
+  useEffect(() => {
+    if (!editCollectionId) {
+      setFolderMembers([]);
+      return;
+    }
+    fetchMembers(supabase, editCollectionId).then(setFolderMembers);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editCollectionId]);
 
   if (!receipt) return null;
 
@@ -136,6 +172,13 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setEditTip(getTipAmount(receipt));
     setEditCategory(receipt.category || 'General');
     setEditTags(getReceiptTags(receipt));
+    setEditCollectionId(getReceiptCollectionId(receipt));
+    setPaidByMemberId(receipt.paid_by_member_id || null);
+    setItemAssignments(
+      Array.isArray(receipt.raw_ocr_json?.item_assignments)
+        ? receipt.raw_ocr_json.item_assignments
+        : []
+    );
     setEditItems([...items]);
     setIsEditing(true);
   };
@@ -222,6 +265,23 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
       setItems(updatedItems);
       setEditItems(updatedItems);
       setSavedDecodedSuccess(true);
+
+      // Item-assignment splits feed folder balances.
+      if (editCollectionId && folderMembers.length > 0) {
+        const { shares } = computeItemShares(
+          editItems,
+          itemAssignments,
+          folderMembers,
+          Number(editTax) || 0,
+          Number(editTip) || 0
+        );
+        await saveSplits(
+          supabase,
+          receipt.id,
+          editCollectionId,
+          shares.map((sh) => ({ member: sh.member, amount: sh.total }))
+        );
+      }
 
       const updatedReceipt: Receipt = {
         ...receipt,
@@ -332,6 +392,14 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
           tip_amount: Number(editTip) || 0,
           category: editCategory,
           tags: editTags.length > 0 ? editTags : null,
+          collection_id: editCollectionId,
+          paid_by_member_id: paidByMemberId,
+          paid_by_email:
+            folderMembers.find((m) => m.id === paidByMemberId)?.email || null,
+          raw_ocr_json: {
+            ...(receipt.raw_ocr_json || {}),
+            item_assignments: itemAssignments,
+          },
         });
 
       if (receiptErr) throw receiptErr;
@@ -353,6 +421,23 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         if (itemsErr) throw itemsErr;
       }
 
+      // Item-assignment splits feed folder balances.
+      if (editCollectionId && folderMembers.length > 0) {
+        const { shares } = computeItemShares(
+          editItems,
+          itemAssignments,
+          folderMembers,
+          Number(editTax) || 0,
+          Number(editTip) || 0
+        );
+        await saveSplits(
+          supabase,
+          receipt.id,
+          editCollectionId,
+          shares.map((sh) => ({ member: sh.member, amount: sh.total }))
+        );
+      }
+
       const updatedReceipt: Receipt = {
         ...receipt,
         vendor_name: editVendor,
@@ -362,6 +447,10 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         tip_amount: Number(editTip) || 0,
         category: editCategory,
         tags: editTags.length > 0 ? editTags : null,
+        collection_id: editCollectionId,
+        paid_by_member_id: paidByMemberId,
+        paid_by_email: folderMembers.find((m) => m.id === paidByMemberId)?.email || null,
+        raw_ocr_json: { ...(receipt.raw_ocr_json || {}), item_assignments: itemAssignments },
       };
 
       setItems(editItems);
@@ -414,6 +503,24 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                   <Tag className="w-3 h-3" />
                   {receipt.category}
                 </span>
+                {(() => {
+                  const col = collections.find((c) => c.id === getReceiptCollectionId(receipt));
+                  return col ? (
+                    <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 font-medium text-emerald-700">
+                      <Folder className="w-3 h-3" />
+                      {col.name}
+                    </span>
+                  ) : null;
+                })()}
+                {receipt.paid_by_member_id &&
+                  (() => {
+                    const payer = folderMembers.find((m) => m.id === receipt.paid_by_member_id);
+                    return payer ? (
+                      <span className="text-xs text-slate-500">
+                        paid by {memberLabel(payer)}
+                      </span>
+                    ) : null;
+                  })()}
               </div>
             </div>
           ) : (
@@ -831,6 +938,40 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                     </select>
                   </div>
                 </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                    Folder / Collection
+                  </label>
+                  <CollectionPicker
+                    collections={collections}
+                    value={editCollectionId}
+                    onChange={setEditCollectionId}
+                    onCollectionsChange={(next) => {
+                      setCollections(next);
+                      onCollectionsChange?.(next);
+                    }}
+                  />
+                </div>
+
+                {editCollectionId && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                      Who had what · split
+                    </label>
+                    <ItemAssignment
+                      items={editItems}
+                      assignments={itemAssignments}
+                      onChange={setItemAssignments}
+                      members={folderMembers}
+                      tax={Number(editTax) || 0}
+                      tip={Number(editTip) || 0}
+                      total={Number(editTotal) || 0}
+                      paidByMemberId={paidByMemberId}
+                      onPaidByChange={setPaidByMemberId}
+                    />
+                  </div>
+                )}
 
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">

@@ -10,6 +10,17 @@ import ReceiptCard from '@/components/ReceiptCard';
 import { duplicateReceiptIds } from '@/lib/duplicates';
 import { isRestaurantReceipt, isReprocessed, needsTipReprocess } from '@/lib/restaurants';
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
+import SharedFolderPanel from '@/components/SharedFolderPanel';
+import { acceptPendingInvites } from '@/lib/sharing';
+import {
+  fetchCollections,
+  createCollection,
+  renameCollection,
+  deleteCollection,
+  collectionStats,
+  getReceiptCollectionId,
+  type Collection,
+} from '@/lib/collections';
 import {
   Camera,
   DollarSign,
@@ -22,6 +33,11 @@ import {
   Sparkles,
   CheckCircle2,
   X,
+  Folder,
+  Users,
+  Plus,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 
 export default function DashboardPage() {
@@ -34,6 +50,12 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showDuplicatesOnly, setShowDuplicatesOnly] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [selectedCollection, setSelectedCollection] = useState<string>('ALL');
+  const [newFolderName, setNewFolderName] = useState('');
+  const [showNewFolder, setShowNewFolder] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [sharedFolder, setSharedFolder] = useState<Collection | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<Receipt | null>(null);
   const [isBatchDecoding, setIsBatchDecoding] = useState(false);
   const [batchDecodeMessage, setBatchDecodeMessage] = useState<string | null>(null);
@@ -96,6 +118,8 @@ export default function DashboardPage() {
 
       if (error) throw error;
       if (data) setReceipts(data);
+      await acceptPendingInvites(supabase);
+      fetchCollections(supabase).then(setCollections);
     } catch (err: any) {
       setLoadError(
         err?.message
@@ -122,9 +146,14 @@ export default function DashboardPage() {
       const matchesCategory =
         selectedCategory === 'ALL' || r.category?.toLowerCase() === selectedCategory.toLowerCase();
       const matchesDuplicate = !showDuplicatesOnly || duplicateIds.has(r.id);
-      return matchesSearch && matchesCategory && matchesDuplicate;
+      const matchesCollection =
+        selectedCollection === 'ALL' ||
+        (selectedCollection === 'NONE'
+          ? !getReceiptCollectionId(r)
+          : getReceiptCollectionId(r) === selectedCollection);
+      return matchesSearch && matchesCategory && matchesDuplicate && matchesCollection;
     });
-  }, [receipts, searchQuery, selectedCategory, showDuplicatesOnly, duplicateIds]);
+  }, [receipts, searchQuery, selectedCategory, showDuplicatesOnly, duplicateIds, selectedCollection]);
 
   // Statistics Calculations
   const stats = useMemo(() => {
@@ -157,6 +186,44 @@ export default function DashboardPage() {
 
   const handleReceiptDeleted = (deletedId: string) => {
     setReceipts((prev) => prev.filter((r) => r.id !== deletedId));
+  };
+
+  const handleCreateFolder = async () => {
+    setFolderError(null);
+    const { collection, error } = await createCollection(supabase, newFolderName);
+    if (error || !collection) {
+      setFolderError(error || 'Could not create folder.');
+      return;
+    }
+    setCollections((prev) => [...prev, collection]);
+    setSelectedCollection(collection.id);
+    setNewFolderName('');
+    setShowNewFolder(false);
+  };
+
+  const handleRenameFolder = async (col: Collection) => {
+    const name = prompt('Rename folder', col.name);
+    if (!name || name.trim() === col.name) return;
+    const { error } = await renameCollection(supabase, col.id, name);
+    if (error) {
+      setFolderError(error.message);
+      return;
+    }
+    setCollections((prev) => prev.map((c) => (c.id === col.id ? { ...c, name: name.trim() } : c)));
+  };
+
+  const handleDeleteFolder = async (col: Collection) => {
+    if (!confirm(`Delete folder "${col.name}"? Receipts inside are kept, just unfiled.`)) return;
+    const { error } = await deleteCollection(supabase, col.id);
+    if (error) {
+      setFolderError(error.message);
+      return;
+    }
+    setCollections((prev) => prev.filter((c) => c.id !== col.id));
+    setReceipts((prev) =>
+      prev.map((r) => (getReceiptCollectionId(r) === col.id ? { ...r, collection_id: null } : r))
+    );
+    if (selectedCollection === col.id) setSelectedCollection('ALL');
   };
 
   // Count receipts that haven't been AI-decoded yet
@@ -655,6 +722,105 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* Folders / Collections */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+            <Folder className="w-4 h-4 text-emerald-600" /> Folders
+          </h3>
+          <button
+            type="button"
+            onClick={() => setShowNewFolder((v) => !v)}
+            className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 rounded-xl transition"
+          >
+            <Plus className="w-3.5 h-3.5" /> New folder
+          </button>
+        </div>
+        {showNewFolder && (
+          <div className="flex gap-2 mb-3">
+            <input
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleCreateFolder()}
+              placeholder="e.g. Japan, Wedding, Work"
+              autoFocus
+              className="flex-1 min-w-0 px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+            />
+            <button
+              type="button"
+              onClick={handleCreateFolder}
+              disabled={!newFolderName.trim()}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-xl flex-shrink-0"
+            >
+              Create
+            </button>
+          </div>
+        )}
+        {folderError && <p className="text-xs text-rose-600 mb-2">{folderError}</p>}
+        <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-none">
+          <button
+            type="button"
+            onClick={() => setSelectedCollection('ALL')}
+            className={`flex-shrink-0 text-left p-3.5 rounded-2xl border w-36 transition ${
+              selectedCollection === 'ALL'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                : 'bg-white border-slate-200 hover:border-emerald-300'
+            }`}
+          >
+            <Folder className="w-5 h-5 mb-1.5" />
+            <p className="text-sm font-bold truncate">All receipts</p>
+            <p className={`text-[11px] font-mono tabular-nums ${selectedCollection === 'ALL' ? 'text-emerald-100' : 'text-slate-500'}`}>
+              {receipts.length} · ${stats.totalSpent.toFixed(2)}
+            </p>
+          </button>
+          {collections.map((col) => {
+            const cs = collectionStats(receipts, col.id);
+            const active = selectedCollection === col.id;
+            return (
+              <div
+                key={col.id}
+                onClick={() => setSelectedCollection(active ? 'ALL' : col.id)}
+                className={`flex-shrink-0 text-left p-3.5 rounded-2xl border w-44 cursor-pointer transition ${
+                  active
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                    : 'bg-white border-slate-200 hover:border-emerald-300'
+                }`}
+              >
+                <div className="flex items-start justify-between">
+                  <Folder className="w-5 h-5 mb-1.5" />
+                  <span className="flex gap-1" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" title="Share / balances" onClick={() => setSharedFolder(col)} className={`p-1 rounded-lg ${active ? 'hover:bg-emerald-500' : 'text-slate-400 hover:bg-emerald-50 hover:text-emerald-700'}`}>
+                      <Users className="w-3.5 h-3.5" />
+                    </button>
+                    <button type="button" title="Rename" onClick={() => handleRenameFolder(col)} className={`p-1 rounded-lg ${active ? 'hover:bg-emerald-500' : 'text-slate-400 hover:bg-slate-100'}`}>
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button type="button" title="Delete folder" onClick={() => handleDeleteFolder(col)} className={`p-1 rounded-lg ${active ? 'hover:bg-emerald-500' : 'text-slate-400 hover:bg-rose-50 hover:text-rose-600'}`}>
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                </div>
+                <p className="text-sm font-bold truncate">{col.emoji ? `${col.emoji} ` : ''}{col.name}</p>
+                <p className={`text-[11px] font-mono tabular-nums ${active ? 'text-emerald-100' : 'text-slate-500'}`}>
+                  {cs.count} receipt{cs.count === 1 ? '' : 's'} · ${cs.total.toFixed(2)}
+                </p>
+                {cs.from && (
+                  <p className={`text-[11px] font-mono tabular-nums ${active ? 'text-emerald-100' : 'text-slate-400'}`}>
+                    {cs.from}{cs.to && cs.to !== cs.from ? ` → ${cs.to}` : ''}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+          {collections.length === 0 && (
+            <p className="text-xs text-slate-400 self-center">
+              No folders yet. Make one for a trip or project, e.g. Japan.
+            </p>
+          )}
+        </div>
+      </div>
+
       {/* Filters and Search Bar */}
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
@@ -757,6 +923,7 @@ export default function DashboardPage() {
                 key={receipt.id}
                 receipt={receipt}
                 isDuplicate={duplicateIds.has(receipt.id)}
+                collectionName={collections.find((c) => c.id === getReceiptCollectionId(receipt))?.name || null}
                 onClick={() => setActiveReceipt(receipt)}
               />
             ))}
@@ -764,8 +931,18 @@ export default function DashboardPage() {
         )}
       </div>
 
+      {sharedFolder && (
+        <SharedFolderPanel
+          collection={sharedFolder}
+          receipts={receipts}
+          onClose={() => setSharedFolder(null)}
+        />
+      )}
+
       {/* Detail Modal */}
       <ReceiptDetailModal
+        collections={collections}
+        onCollectionsChange={setCollections}
         receipt={activeReceipt}
         onClose={() => setActiveReceipt(null)}
         onDeleted={handleReceiptDeleted}

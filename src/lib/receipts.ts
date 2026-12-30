@@ -12,7 +12,7 @@
 // every optional column present on the first schema-cache error, and
 // loop in case a later attempt still reports one.
 
-const OPTIONAL_COLUMNS = ['tags', 'tip_amount'] as const;
+const OPTIONAL_COLUMNS = ['tags', 'tip_amount', 'collection_id', 'paid_by_member_id', 'paid_by_email'] as const;
 
 function isMissingColumnError(error: any): boolean {
   if (!error) return false;

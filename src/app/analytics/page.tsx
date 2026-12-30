@@ -7,6 +7,7 @@ import { Receipt } from '@/lib/types';
 import { displayTip } from '@/lib/tip';
 import { getReceiptTags } from '@/lib/receipts';
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
+import { fetchCollections, getReceiptCollectionId, type Collection } from '@/lib/collections';
 import {
   ResponsiveContainer,
   BarChart,
@@ -123,6 +124,8 @@ export default function AnalyticsPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedVendor, setSelectedVendor] = useState<string>('ALL');
   const [selectedTag, setSelectedTag] = useState<string>('ALL');
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [selectedCollection, setSelectedCollection] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [minAmount, setMinAmount] = useState<string>('');
   const [maxAmount, setMaxAmount] = useState<string>('');
@@ -147,6 +150,7 @@ export default function AnalyticsPage() {
         .select('*')
         .order('transaction_date', { ascending: false });
       if (!error && data) setReceipts(data);
+      fetchCollections(supabase).then(setCollections);
       setLoading(false);
     };
     init();
@@ -252,16 +256,18 @@ export default function AnalyticsPage() {
     if (selectedCategory !== 'ALL') count++;
     if (selectedVendor !== 'ALL') count++;
     if (selectedTag !== 'ALL') count++;
+    if (selectedCollection !== 'ALL') count++;
     if (searchQuery.trim() !== '') count++;
     if (minAmount.trim() !== '') count++;
     if (maxAmount.trim() !== '') count++;
     return count;
-  }, [selectedCategory, selectedVendor, selectedTag, searchQuery, minAmount, maxAmount]);
+  }, [selectedCategory, selectedVendor, selectedTag, selectedCollection, searchQuery, minAmount, maxAmount]);
 
   const resetAllFilters = () => {
     setSelectedCategory('ALL');
     setSelectedVendor('ALL');
     setSelectedTag('ALL');
+    setSelectedCollection('ALL');
     setSearchQuery('');
     setMinAmount('');
     setMaxAmount('');
@@ -288,6 +294,10 @@ export default function AnalyticsPage() {
       }
       // Tag filter
       if (selectedTag !== 'ALL' && !getReceiptTags(r).some((t) => t.toLowerCase() === selectedTag.toLowerCase())) {
+        return false;
+      }
+      // Folder filter
+      if (selectedCollection !== 'ALL' && getReceiptCollectionId(r) !== selectedCollection) {
         return false;
       }
       // Amount min/max
@@ -318,7 +328,7 @@ export default function AnalyticsPage() {
       if (sortOrder === 'lowest') return Number(a.total_amount || 0) - Number(b.total_amount || 0);
       return 0;
     });
-  }, [receipts, dateFrom, dateTo, selectedCategory, selectedVendor, selectedTag, minAmount, maxAmount, searchQuery, sortOrder]);
+  }, [receipts, dateFrom, dateTo, selectedCategory, selectedVendor, selectedTag, selectedCollection, minAmount, maxAmount, searchQuery, sortOrder]);
 
   // Overall KPI Statistics
   const stats = useMemo(() => {
@@ -382,6 +392,7 @@ export default function AnalyticsPage() {
       if (selectedCategory !== 'ALL' && (r.category || 'General').toLowerCase() !== selectedCategory.toLowerCase()) return;
       if (selectedVendor !== 'ALL' && r.vendor_name.toLowerCase() !== selectedVendor.toLowerCase()) return;
       if (selectedTag !== 'ALL' && !getReceiptTags(r).some((t) => t.toLowerCase() === selectedTag.toLowerCase())) return;
+      if (selectedCollection !== 'ALL' && getReceiptCollectionId(r) !== selectedCollection) return;
       const amt = Number(r.total_amount || 0);
       if (minVal !== null && !isNaN(minVal) && amt < minVal) return;
       if (maxVal !== null && !isNaN(maxVal) && amt > maxVal) return;
@@ -421,7 +432,7 @@ export default function AnalyticsPage() {
         momPercent: momPercent !== null ? Number(momPercent.toFixed(1)) : null,
       };
     });
-  }, [receipts, dateTo, selectedCategory, selectedVendor, selectedTag, minAmount, maxAmount, searchQuery]);
+  }, [receipts, dateTo, selectedCategory, selectedVendor, selectedTag, selectedCollection, minAmount, maxAmount, searchQuery]);
 
   const monthlyAvgSpend = useMemo(() => {
     const active = monthlyData.filter((m) => m.count > 0);
@@ -522,11 +533,12 @@ export default function AnalyticsPage() {
   const handleExportCSV = () => {
     if (filteredReceipts.length === 0) return;
 
-    const headers = ['Date', 'Vendor', 'Category', 'Total Amount', 'Tax Amount', 'Tip Amount', 'Tags', 'Notes'];
+    const headers = ['Date', 'Vendor', 'Category', 'Folder', 'Total Amount', 'Tax Amount', 'Tip Amount', 'Tags', 'Notes'];
     const rows = filteredReceipts.map((r) => [
       `"${r.transaction_date || ''}"`,
       `"${(r.vendor_name || '').replace(/"/g, '""')}"`,
       `"${(r.category || '').replace(/"/g, '""')}"`,
+      `"${(collections.find((c) => c.id === getReceiptCollectionId(r))?.name || '').replace(/"/g, '""')}"`,
       Number(r.total_amount || 0).toFixed(2),
       Number(r.tax_amount || 0).toFixed(2),
       displayTip(r).amount.toFixed(2),
@@ -869,6 +881,25 @@ export default function AnalyticsPage() {
                 {availableVendors.map((v) => (
                   <option key={v} value={v}>
                     {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Folder Filter */}
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                Folder
+              </label>
+              <select
+                value={selectedCollection}
+                onChange={(e) => setSelectedCollection(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-700"
+              >
+                <option value="ALL">All Folders</option>
+                {collections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
                   </option>
                 ))}
               </select>
