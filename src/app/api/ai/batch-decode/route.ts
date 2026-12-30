@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse, after } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
-import { GEMINI_MODEL } from '@/lib/gemini';
+import { generateContentWithFallback, friendlyGeminiError } from '@/lib/gemini';
 
 export const maxDuration = 300;
 
@@ -116,8 +116,7 @@ TASKS:
 
   try {
     const response = await withTimeout(
-      ai.models.generateContent({
-      model: GEMINI_MODEL,
+      generateContentWithFallback(ai, {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
         // Decoding register codes doesn't need deep reasoning;
@@ -147,7 +146,7 @@ TASKS:
           required: ['summary', 'decoded_items'],
         },
       },
-      }),
+      }, 'batch-decode'),
       GEMINI_TIMEOUT_MS,
       'Gemini decode'
     );
@@ -206,11 +205,7 @@ TASKS:
     // Surface the failure instead of silently reporting success;
     // map key/quota errors to something actionable
     const raw = geminiErr?.message || String(geminiErr);
-    const friendly = /api key|api_key|permission|unauthenticated/i.test(raw)
-      ? 'Gemini rejected the API key. Check GEMINI_API_KEY in Vercel / Google AI Studio.'
-      : /quota|rate limit|resource_exhausted|429/i.test(raw)
-        ? 'Gemini quota or rate limit hit. Wait a bit and try again.'
-        : raw;
+    const friendly = friendlyGeminiError(geminiErr);
     console.error(`[batch-decode] failed receipt ${receipt.id} after ${Date.now() - startedAt}ms:`, raw);
       // Persist the error so the polling client can show why,
       // even if the phone was locked when it happened.

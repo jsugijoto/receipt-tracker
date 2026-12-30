@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
-import { GEMINI_MODEL } from '@/lib/gemini';
+import { generateContentWithFallback, friendlyGeminiError } from '@/lib/gemini';
 
 export const maxDuration = 60;
 
@@ -71,8 +71,7 @@ TASKS:
 3. Provide "key_highlights":
    - 2 to 4 concise bullet points summarizing the main items bought.`;
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateContentWithFallback(ai, {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       config: {
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -172,9 +171,6 @@ TASKS:
     });
   } catch (error: any) {
     console.error('AI Decode Items Error:', error);
-    return NextResponse.json(
-      { error: error?.message || 'Failed to decode receipt items with AI.' },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: friendlyGeminiError(error) }, { status: 500 });
   }
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
-import { GEMINI_MODEL } from '@/lib/gemini';
+import { generateContentWithFallback, friendlyGeminiError } from '@/lib/gemini';
 
 export const maxDuration = 60;
 
@@ -65,8 +65,7 @@ Analyze this receipt or invoice document (image or PDF) and extract:
    - quantity, unit price, total price, and specific item category.
 7. A concise 1-2 sentence overall summary of what was purchased (e.g. "Purchased pantry cooking essentials and fresh organic produce at Costco.").`;
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const response = await generateContentWithFallback(ai, {
       contents: [
         {
           role: 'user',
@@ -146,12 +145,6 @@ Analyze this receipt or invoice document (image or PDF) and extract:
     });
   } catch (error: any) {
     console.error('Gemini OCR Error:', error);
-    const msg = String(error?.message || '');
-    const friendly = /api key|API_KEY_INVALID|permission/i.test(msg)
-      ? 'Gemini API key problem on the server. Check GEMINI_API_KEY in Vercel / Google AI Studio.'
-      : /quota|rate|429|RESOURCE_EXHAUSTED/i.test(msg)
-        ? 'Gemini quota or rate limit hit. Wait a minute and try again.'
-        : msg || 'Failed to process receipt with Gemini OCR.';
-    return NextResponse.json({ error: friendly }, { status: 500 });
+    return NextResponse.json({ error: friendlyGeminiError(error) }, { status: 500 });
   }
 }
