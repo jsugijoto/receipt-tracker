@@ -194,3 +194,277 @@ CREATE POLICY "Users can insert their own ai usage"
   ON public.ai_usage FOR INSERT WITH CHECK (auth.uid() = user_id);
 
 NOTIFY pgrst, 'reload schema';
+
+-- 11. Collections (folders) for trips/projects, shared Splitwise-style.
+-- One primary folder per receipt; tags stay flexible labels. Members
+-- have roles (owner/editor/viewer), invite by email (pending until
+-- that email signs up / accepts), paid_by + splits + settlements for
+-- who-owes-whom. Safe to re-run.
+CREATE TABLE IF NOT EXISTS public.collections (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  emoji TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.receipts
+  ADD COLUMN IF NOT EXISTS collection_id UUID
+    REFERENCES public.collections(id) ON DELETE SET NULL;
+ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS paid_by UUID;
+ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS paid_by_email TEXT;
+ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS paid_by_member_id UUID;
+
+CREATE INDEX IF NOT EXISTS idx_receipts_collection_id
+  ON public.receipts(collection_id);
+CREATE INDEX IF NOT EXISTS idx_collections_user_id
+  ON public.collections(user_id);
+
+CREATE TABLE IF NOT EXISTS public.collection_members (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  collection_id UUID NOT NULL REFERENCES public.collections(id) ON DELETE CASCADE,
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
+  email TEXT,
+  display_name TEXT,
+  is_guest BOOLEAN NOT NULL DEFAULT false,
+  role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('owner', 'editor', 'viewer')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted')),
+  invited_by UUID,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS collection_members_collection_email_idx
+  ON public.collection_members (collection_id, lower(email)) WHERE email IS NOT NULL;
+CREATE INDEX IF NOT EXISTS collection_members_user_idx
+  ON public.collection_members (user_id);
+CREATE INDEX IF NOT EXISTS collection_members_email_idx
+  ON public.collection_members (lower(email));
+
+CREATE TABLE IF NOT EXISTS public.receipt_splits (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  receipt_id UUID NOT NULL REFERENCES public.receipts(id) ON DELETE CASCADE,
+  collection_id UUID REFERENCES public.collections(id) ON DELETE CASCADE,
+  user_id UUID,
+  member_id UUID REFERENCES public.collection_members(id) ON DELETE CASCADE,
+  email TEXT,
+  share_amount NUMERIC(10, 2) NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS receipt_splits_receipt_member_idx
+  ON public.receipt_splits (receipt_id, member_id) WHERE member_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS public.settlements (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  collection_id UUID NOT NULL REFERENCES public.collections(id) ON DELETE CASCADE,
+  from_email TEXT,
+  to_email TEXT,
+  from_member_id UUID REFERENCES public.collection_members(id) ON DELETE SET NULL,
+  to_member_id UUID REFERENCES public.collection_members(id) ON DELETE SET NULL,
+  amount NUMERIC(10, 2) NOT NULL,
+  note TEXT,
+  created_by UUID,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS settlements_collection_idx
+  ON public.settlements (collection_id, created_at DESC);
+
+-- Backfill owner membership + stashed collection ids.
+INSERT INTO public.collection_members (collection_id, user_id, email, role, status)
+SELECT c.id, c.user_id, u.email, 'owner', 'accepted'
+FROM public.collections c JOIN auth.users u ON u.id = c.user_id
+ON CONFLICT (collection_id, lower(email)) WHERE email IS NOT NULL DO NOTHING;
+
+UPDATE public.receipts
+SET collection_id = (raw_ocr_json ->> 'collection_id')::uuid
+WHERE collection_id IS NULL
+  AND raw_ocr_json ->> 'collection_id' ~ '^[0-9a-f-]{36}$'
+  AND EXISTS (
+    SELECT 1 FROM public.collections c
+    WHERE c.id = (raw_ocr_json ->> 'collection_id')::uuid
+  );
+
+-- Membership helpers (security definer avoids RLS recursion).
+CREATE OR REPLACE FUNCTION public.collection_role(cid UUID)
+RETURNS TEXT LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM public.collections c
+                 WHERE c.id = cid AND c.user_id = auth.uid()) THEN 'owner'
+    ELSE (SELECT m.role FROM public.collection_members m
+          WHERE m.collection_id = cid AND m.status = 'accepted'
+            AND (m.user_id = auth.uid()
+                 OR lower(m.email) = lower(coalesce(auth.jwt() ->> 'email', '')))
+          LIMIT 1)
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_collection_member(cid UUID)
+RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT public.collection_role(cid) IS NOT NULL;
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_edit_collection(cid UUID)
+RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT public.collection_role(cid) IN ('owner', 'editor');
+$$;
+
+-- Invite by email: links existing user, else pending until they join.
+CREATE OR REPLACE FUNCTION public.invite_to_collection(
+  p_collection UUID, p_email TEXT, p_role TEXT DEFAULT 'editor',
+  p_claim_member_id UUID DEFAULT NULL
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_email TEXT := lower(trim(p_email));
+  v_user UUID;
+  v_row public.collection_members;
+BEGIN
+  IF public.collection_role(p_collection) NOT IN ('owner', 'editor') THEN
+    RAISE EXCEPTION 'Only folder owners/editors can invite';
+  END IF;
+  IF p_role NOT IN ('editor', 'viewer') THEN
+    RAISE EXCEPTION 'Role must be editor or viewer';
+  END IF;
+  SELECT id INTO v_user FROM auth.users WHERE lower(email) = v_email LIMIT 1;
+  -- Claim a guest: keep the member row (and its splits/settlements/
+  -- paid_by history), just attach the real account to it.
+  IF p_claim_member_id IS NOT NULL THEN
+    UPDATE public.collection_members
+    SET email = v_email, user_id = v_user, is_guest = false, role = p_role,
+        status = CASE WHEN v_user IS NULL THEN 'pending' ELSE 'accepted' END,
+        invited_by = auth.uid()
+    WHERE id = p_claim_member_id AND collection_id = p_collection AND is_guest
+    RETURNING * INTO v_row;
+    IF v_row.id IS NOT NULL THEN RETURN to_jsonb(v_row); END IF;
+  END IF;
+  INSERT INTO public.collection_members
+    (collection_id, user_id, email, role, status, invited_by)
+  VALUES (p_collection, v_user, v_email, p_role,
+          CASE WHEN v_user IS NULL THEN 'pending' ELSE 'accepted' END, auth.uid())
+  ON CONFLICT (collection_id, lower(email)) WHERE email IS NOT NULL DO UPDATE
+    SET role = CASE WHEN public.collection_members.role = 'owner'
+                    THEN 'owner' ELSE EXCLUDED.role END,
+        user_id = coalesce(public.collection_members.user_id, EXCLUDED.user_id),
+        status = CASE WHEN coalesce(public.collection_members.user_id, EXCLUDED.user_id) IS NULL
+                      THEN 'pending' ELSE 'accepted' END
+  RETURNING * INTO v_row;
+  RETURN to_jsonb(v_row);
+END;
+$$;
+
+-- Add a guest participant by name only (no account needed).
+CREATE OR REPLACE FUNCTION public.add_guest_to_collection(
+  p_collection UUID, p_name TEXT
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_row public.collection_members;
+BEGIN
+  IF public.collection_role(p_collection) NOT IN ('owner', 'editor') THEN
+    RAISE EXCEPTION 'Only folder owners/editors can add guests';
+  END IF;
+  INSERT INTO public.collection_members
+    (collection_id, display_name, is_guest, role, status, invited_by)
+  VALUES (p_collection, trim(p_name), true, 'viewer', 'accepted', auth.uid())
+  RETURNING * INTO v_row;
+  RETURN to_jsonb(v_row);
+END;
+$$;
+
+-- Claim pending invites for the signed-in email.
+CREATE OR REPLACE FUNCTION public.accept_pending_invites()
+RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE n INTEGER;
+BEGIN
+  UPDATE public.collection_members
+  SET user_id = auth.uid(), status = 'accepted'
+  WHERE status = 'pending'
+    AND lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''));
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$;
+
+ALTER TABLE public.collections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.collection_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.receipt_splits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.settlements ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Owners manage own collections" ON public.collections;
+CREATE POLICY "Owners manage own collections" ON public.collections
+  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Members view shared collections" ON public.collections;
+CREATE POLICY "Members view shared collections" ON public.collections
+  FOR SELECT USING (public.is_collection_member(id));
+DROP POLICY IF EXISTS "Editors rename shared collections" ON public.collections;
+CREATE POLICY "Editors rename shared collections" ON public.collections
+  FOR UPDATE USING (public.can_edit_collection(id))
+  WITH CHECK (public.can_edit_collection(id));
+
+DROP POLICY IF EXISTS "Members view folder members" ON public.collection_members;
+CREATE POLICY "Members view folder members" ON public.collection_members
+  FOR SELECT USING (
+    public.is_collection_member(collection_id)
+    OR lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+DROP POLICY IF EXISTS "Owners manage folder members" ON public.collection_members;
+CREATE POLICY "Owners manage folder members" ON public.collection_members
+  FOR ALL USING (public.collection_role(collection_id) = 'owner')
+  WITH CHECK (public.collection_role(collection_id) = 'owner');
+DROP POLICY IF EXISTS "Invitees accept own invite" ON public.collection_members;
+CREATE POLICY "Invitees accept own invite" ON public.collection_members
+  FOR UPDATE USING (lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')))
+  WITH CHECK (lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')));
+
+-- Shared-folder receipts: members see, editors/owners write.
+DROP POLICY IF EXISTS "Members view folder receipts" ON public.receipts;
+CREATE POLICY "Members view folder receipts" ON public.receipts
+  FOR SELECT USING (
+    collection_id IS NOT NULL AND public.is_collection_member(collection_id)
+  );
+DROP POLICY IF EXISTS "Editors add folder receipts" ON public.receipts;
+CREATE POLICY "Editors add folder receipts" ON public.receipts
+  FOR INSERT WITH CHECK (
+    user_id = auth.uid() AND collection_id IS NOT NULL
+    AND public.can_edit_collection(collection_id)
+  );
+DROP POLICY IF EXISTS "Editors update folder receipts" ON public.receipts;
+CREATE POLICY "Editors update folder receipts" ON public.receipts
+  FOR UPDATE USING (
+    collection_id IS NOT NULL AND public.can_edit_collection(collection_id)
+  ) WITH CHECK (
+    collection_id IS NOT NULL AND public.can_edit_collection(collection_id)
+  );
+DROP POLICY IF EXISTS "Members view folder receipt items" ON public.receipt_items;
+CREATE POLICY "Members view folder receipt items" ON public.receipt_items
+  FOR SELECT USING (EXISTS (
+    SELECT 1 FROM public.receipts r WHERE r.id = receipt_id
+      AND r.collection_id IS NOT NULL
+      AND public.is_collection_member(r.collection_id)
+  ));
+DROP POLICY IF EXISTS "Editors manage folder receipt items" ON public.receipt_items;
+CREATE POLICY "Editors manage folder receipt items" ON public.receipt_items
+  FOR ALL USING (EXISTS (
+    SELECT 1 FROM public.receipts r WHERE r.id = receipt_id
+      AND r.collection_id IS NOT NULL
+      AND public.can_edit_collection(r.collection_id)
+  )) WITH CHECK (EXISTS (
+    SELECT 1 FROM public.receipts r WHERE r.id = receipt_id
+      AND r.collection_id IS NOT NULL
+      AND public.can_edit_collection(r.collection_id)
+  ));
+
+DROP POLICY IF EXISTS "Members view splits" ON public.receipt_splits;
+CREATE POLICY "Members view splits" ON public.receipt_splits
+  FOR SELECT USING (collection_id IS NOT NULL AND public.is_collection_member(collection_id));
+DROP POLICY IF EXISTS "Editors manage splits" ON public.receipt_splits;
+CREATE POLICY "Editors manage splits" ON public.receipt_splits
+  FOR ALL USING (collection_id IS NOT NULL AND public.can_edit_collection(collection_id))
+  WITH CHECK (collection_id IS NOT NULL AND public.can_edit_collection(collection_id));
+
+DROP POLICY IF EXISTS "Members view settlements" ON public.settlements;
+CREATE POLICY "Members view settlements" ON public.settlements
+  FOR SELECT USING (public.is_collection_member(collection_id));
+DROP POLICY IF EXISTS "Editors add settlements" ON public.settlements;
+CREATE POLICY "Editors add settlements" ON public.settlements
+  FOR INSERT WITH CHECK (public.can_edit_collection(collection_id));
+DROP POLICY IF EXISTS "Owners delete settlements" ON public.settlements;
+CREATE POLICY "Owners delete settlements" ON public.settlements
+  FOR DELETE USING (public.collection_role(collection_id) = 'owner');
+
+NOTIFY pgrst, 'reload schema';
