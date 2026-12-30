@@ -1,0 +1,269 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { createClient } from '@/lib/supabase/client';
+import { Receipt } from '@/lib/types';
+import { displayTip } from '@/lib/tip';
+import { getReceiptTags } from '@/lib/receipts';
+import { freeDailyLimit, pacificDayStart, pacificMonthStart } from '@/lib/usage';
+
+const QUOTA_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
+import {
+  User,
+  LogOut,
+  Download,
+  DatabaseBackup,
+  ReceiptText,
+  Sparkles,
+  HeartPulse,
+  Palette,
+  RefreshCw,
+  Loader2,
+  CheckCircle2,
+  AlertTriangle,
+} from 'lucide-react';
+
+function fmt(n: number): string {
+  return n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+}
+
+export default function SettingsPage() {
+  const router = useRouter();
+  const supabase = createClient();
+  const [email, setEmail] = useState<string | null>(null);
+  const [receipts, setReceipts] = useState<Receipt[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [ping, setPing] = useState<'checking' | 'healthy' | 'down'>('checking');
+  const [pingAt, setPingAt] = useState<string | null>(null);
+  const [usage, setUsage] = useState<Record<string, { today: number; month: number }> | null>(null);
+  const [usageMissing, setUsageMissing] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        router.push('/login');
+        return;
+      }
+      setEmail(user.email ?? null);
+      const { data } = await supabase
+        .from('receipts')
+        .select('*')
+        .order('transaction_date', { ascending: false });
+      if (data) setReceipts(data as Receipt[]);
+      setLoading(false);
+
+      // Per-model AI usage today / this month (Pacific). Missing table
+      // just means the schema.sql section 10 migration hasn't run yet.
+      const counts: Record<string, { today: number; month: number }> = {};
+      let missing = false;
+      for (const model of QUOTA_MODELS) {
+        const [day, month] = await Promise.all([
+          supabase.from('ai_usage').select('*', { count: 'exact', head: true })
+            .eq('user_id', user.id).eq('model', model)
+            .gte('created_at', pacificDayStart().toISOString()),
+          supabase.from('ai_usage').select('*', { count: 'exact', head: true })
+            .eq('user_id', user.id).eq('model', model)
+            .gte('created_at', pacificMonthStart().toISOString()),
+        ]);
+        if (day.error || month.error) missing = true;
+        counts[model] = { today: day.count ?? 0, month: month.count ?? 0 };
+      }
+      setUsageMissing(missing);
+      setUsage(counts);
+    })();
+    checkPing();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const checkPing = async () => {
+    setPing('checking');
+    try {
+      const res = await fetch('/api/ping', { cache: 'no-store' });
+      const json = await res.json().catch(() => null);
+      setPing(res.ok && json?.status === 'healthy' ? 'healthy' : 'down');
+      setPingAt(new Date().toLocaleTimeString());
+    } catch {
+      setPing('down');
+      setPingAt(new Date().toLocaleTimeString());
+    }
+  };
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    router.push('/login');
+    router.refresh();
+  };
+
+  const download = (content: string, type: string, name: string) => {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', name);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  const exportCsv = () => {
+    const headers = ['Date', 'Vendor', 'Category', 'Total Amount', 'Tax Amount', 'Tip Amount', 'Tags', 'Notes'];
+    const rows = receipts.map((r) => [
+      `"${r.transaction_date || ''}"`,
+      `"${(r.vendor_name || '').replace(/"/g, '""')}"`,
+      `"${(r.category || '').replace(/"/g, '""')}"`,
+      Number(r.total_amount || 0).toFixed(2),
+      Number(r.tax_amount || 0).toFixed(2),
+      displayTip(r).amount.toFixed(2),
+      `"${getReceiptTags(r).join(', ').replace(/"/g, '""')}"`,
+      `"${(r.notes || '').replace(/"/g, '""')}"`,
+    ]);
+    download(
+      [headers.join(','), ...rows.map((row) => row.join(','))].join('\n'),
+      'text/csv;charset=utf-8;',
+      `receipts_backup_${today}.csv`
+    );
+  };
+
+  const exportJson = () => {
+    download(
+      JSON.stringify({ exported_at: new Date().toISOString(), receipts }, null, 2),
+      'application/json',
+      `receipts_backup_${today}.json`
+    );
+  };
+
+  const total = receipts.reduce((sum, r) => sum + Number(r.total_amount || 0), 0);
+
+  const card = 'rounded-2xl border border-slate-200 bg-white p-4 shadow-sm';
+  const rowBtn =
+    'flex w-full items-center gap-3 rounded-xl px-3 py-3 min-h-11 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-50 active:bg-slate-100 disabled:opacity-50';
+
+  return (
+    <main className="mx-auto w-full max-w-2xl px-4 py-6 sm:px-6">
+      <h1 className="text-2xl font-bold text-slate-900">Settings</h1>
+
+      <section className={`${card} mt-5`}>
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-700">
+            <User className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-slate-900">{email ?? 'Signed in'}</p>
+            <p className="text-xs text-slate-500">
+              {loading ? 'Loading receipts…' : `${receipts.length} receipts · ${fmt(total)} tracked`}
+            </p>
+          </div>
+        </div>
+        <button onClick={handleSignOut} className={`${rowBtn} mt-3 text-rose-600 hover:bg-rose-50`}>
+          <LogOut className="h-4 w-4" /> Sign out
+        </button>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <ReceiptText className="h-4 w-4 text-emerald-700" /> Your data
+        </h2>
+        <p className="mt-1 text-xs text-slate-500">
+          Export a copy now and then. The free database can pause after inactivity, so a local backup is your safety net.
+        </p>
+        <button onClick={exportCsv} disabled={loading || receipts.length === 0} className={rowBtn}>
+          <Download className="h-4 w-4" /> Export all receipts (CSV)
+        </button>
+        <button onClick={exportJson} disabled={loading || receipts.length === 0} className={rowBtn}>
+          <DatabaseBackup className="h-4 w-4" /> Full backup (JSON)
+        </button>
+        <Link href="/" className={rowBtn}>
+          <RefreshCw className="h-4 w-4" /> Reprocess tools (on Home)
+        </Link>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Sparkles className="h-4 w-4 text-emerald-700" /> Scanning
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          New scans capture tip automatically, including handwritten tips. The app stops using a model at
+          95% of its free daily limit and falls back to the next one, so you shouldn&apos;t get charged.
+          Counts below are this app&apos;s own requests, estimates only. Google AI Studio is authoritative,
+          limits are per Google project, and they reset at midnight Pacific.
+        </p>
+        {usageMissing && (
+          <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Usage tracking table not set up yet. Run section 10 of schema.sql in the Supabase SQL editor to
+            turn counts and the quota stop on.
+          </p>
+        )}
+        <div className="mt-3 space-y-3">
+          {QUOTA_MODELS.map((model) => {
+            const limit = freeDailyLimit(model);
+            const todayCount = usage?.[model]?.today ?? 0;
+            const monthCount = usage?.[model]?.month ?? 0;
+            const left = Math.max(0, limit - todayCount);
+            const pct = Math.min(100, Math.round((todayCount / limit) * 100));
+            const near = pct >= 80;
+            return (
+              <div key={model}>
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="font-mono text-slate-700">{model}</span>
+                  <span className={near ? 'font-semibold text-amber-700' : 'text-slate-500'}>
+                    {usage ? `${left.toLocaleString()} of ${limit.toLocaleString()} left today` : '…'}
+                  </span>
+                </div>
+                <div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className={`h-full rounded-full ${near ? 'bg-amber-500' : 'bg-emerald-600'}`}
+                    style={{ width: `${Math.max(pct, todayCount > 0 ? 2 : 0)}%` }}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {todayCount.toLocaleString()} used today · {monthCount.toLocaleString()} this month
+                  {near ? ' · near the free limit, fallback will kick in' : ''}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <HeartPulse className="h-4 w-4 text-emerald-700" /> Backend keep-alive
+        </h2>
+        <div className="mt-2 flex items-center gap-2 text-sm">
+          {ping === 'checking' && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}
+          {ping === 'healthy' && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
+          {ping === 'down' && <AlertTriangle className="h-4 w-4 text-rose-600" />}
+          <span className="text-slate-700">
+            {ping === 'checking' && 'Checking database…'}
+            {ping === 'healthy' && 'Database awake and healthy'}
+            {ping === 'down' && 'Database unreachable, it may be paused'}
+          </span>
+          {pingAt && <span className="text-xs text-slate-400">at {pingAt}</span>}
+        </div>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          A daily ping to <span className="font-mono">/api/ping</span> keeps the free Supabase project from
+          pausing. Set that up on cron-job.org if you haven&apos;t yet.
+        </p>
+        <button onClick={checkPing} className={rowBtn}>
+          <RefreshCw className="h-4 w-4" /> Check again
+        </button>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Palette className="h-4 w-4 text-emerald-700" /> Theme
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          Receipt-paper look: warm cream, deep green ink, monospace numbers. One theme for now, no dark mode yet.
+        </p>
+      </section>
+    </main>
+  );
+}

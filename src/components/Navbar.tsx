@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { Receipt, Camera, LogOut, LayoutDashboard, User, BarChart2, ShoppingBag } from 'lucide-react';
+import { Receipt, Camera, LogOut, LayoutDashboard, User, BarChart2, ShoppingBag, Settings } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 export default function Navbar() {
@@ -86,6 +86,18 @@ export default function Navbar() {
           </Link>
 
           <Link
+            href="/settings"
+            className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
+              pathname === '/settings'
+                ? 'bg-slate-100 text-slate-900'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            <span className="hidden sm:inline">Settings</span>
+          </Link>
+
+          <Link
             href="/upload"
             className="flex items-center gap-1.5 px-5 py-3 min-h-11 rounded-full text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md transition"
           >
@@ -126,15 +138,16 @@ export default function Navbar() {
     {/* Mobile floating pill tab bar, detached from the bottom edge.
         Kept outside the backdrop-blur header: backdrop-filter makes an
         ancestor the containing block for fixed descendants, which
-        clipped/misplaced this bar. Snap sits in the middle as a green
-        circle inside the pill, the plain tabs are icon + label. */}
+        clipped/misplaced this bar. Five tabs so Snap sits dead center
+        as a green circle inside the pill, the plain tabs are icon + label. */}
     <nav className="sm:hidden fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40">
-        <div className="grid grid-cols-4 items-center rounded-full border border-slate-200 bg-[#faf6ec]/95 px-2 py-2 shadow-[0_10px_30px_rgb(90_74_40/0.22)] backdrop-blur-md">
+        <div className="grid grid-cols-5 items-center rounded-full border border-slate-200 bg-[#faf6ec]/95 px-2 py-2 shadow-[0_10px_30px_rgb(90_74_40/0.22)] backdrop-blur-md">
           {[
             { href: '/', label: 'Home', Icon: LayoutDashboard },
             { href: '/analytics', label: 'Analytics', Icon: BarChart2 },
             { href: '/upload', label: 'Snap', Icon: Camera },
             { href: '/purchases', label: 'Purchases', Icon: ShoppingBag },
+            { href: '/settings', label: 'Settings', Icon: Settings },
           ].map(({ href, label, Icon }) =>
             href === '/upload' ? (
               <Link
