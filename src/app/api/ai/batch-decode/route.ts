@@ -4,6 +4,22 @@ import { createClient } from '@/lib/supabase/server';
 
 export const maxDuration = 60;
 
+// One Gemini call per receipt takes several seconds, so a big batch in a
+// single request blows past the 60s function limit and the connection
+// drops with no response at all. Cap each request to a few receipts; the
+// client loops one receipt at a time and shows progress.
+const MAX_PER_REQUEST = 3;
+const GEMINI_TIMEOUT_MS = 40000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms)
+    ),
+  ]);
+}
+
 export async function POST(request: NextRequest) {
   try {
     // 1. Verify Authentication
@@ -36,19 +52,24 @@ export async function POST(request: NextRequest) {
       .order('transaction_date', { ascending: false });
 
     if (Array.isArray(receiptIds) && receiptIds.length > 0) {
-      query = query.in('id', receiptIds);
+      query = query.in('id', receiptIds.slice(0, MAX_PER_REQUEST));
     } else if (!forceAll) {
-      // Find receipts whose raw_ocr_json has no ai_decoded key yet
-      query = query.limit(limit);
+      // Fetch extra rows: the undecoded filter runs below, so limiting
+      // here first would shrink the batch whenever recent receipts are
+      // already decoded.
+      query = query.limit(Math.max(limit, MAX_PER_REQUEST) * 4);
     }
 
     const { data: receipts, error: fetchErr } = await query;
     if (fetchErr) throw fetchErr;
 
-    // Filter to those that truly need decoding unless forceAll is specified
-    const toProcess = forceAll
+    // Filter to those that truly need decoding unless forceAll is specified,
+    // then cap to what fits inside one function invocation.
+    const needsDecoding = forceAll
       ? receipts || []
       : (receipts || []).filter((r) => !r.raw_ocr_json?.ai_decoded);
+    const toProcess = needsDecoding.slice(0, MAX_PER_REQUEST);
+    const remainingCount = needsDecoding.length - toProcess.length;
 
     if (toProcess.length === 0) {
       return NextResponse.json({
@@ -56,6 +77,8 @@ export async function POST(request: NextRequest) {
         message: 'All past receipts are already decoded with AI.',
         processedCount: 0,
         totalItemsUpdated: 0,
+        failures: [],
+        remainingCount: 0,
       });
     }
 
@@ -63,16 +86,35 @@ export async function POST(request: NextRequest) {
     const ai = new GoogleGenAI({ apiKey });
     let totalItemsUpdated = 0;
     const processedIds: string[] = [];
+    const failures: { id: string; vendor: string | null; error: string }[] = [];
 
     // Process receipts sequentially to avoid rate limits and ensure clean updates
     for (const receipt of toProcess) {
+      const startedAt = Date.now();
+      console.log(`[batch-decode] start receipt ${receipt.id} (${receipt.vendor_name || 'unknown'})`);
       const { data: items, error: itemsErr } = await supabase
         .from('receipt_items')
         .select('*')
         .eq('receipt_id', receipt.id)
         .order('created_at', { ascending: true });
 
-      if (itemsErr || !items || items.length === 0) {
+      if (itemsErr) {
+        failures.push({ id: receipt.id, vendor: receipt.vendor_name, error: itemsErr.message });
+        continue;
+      }
+      if (!items || items.length === 0) {
+        // Nothing to decode; mark it so it stops showing as undecoded
+        await supabase
+          .from('receipts')
+          .update({
+            raw_ocr_json: {
+              ...(receipt.raw_ocr_json || {}),
+              ai_decoded: { summary: '', key_highlights: [], decoded_items: [] },
+            },
+          })
+          .eq('id', receipt.id)
+          .eq('user_id', user.id);
+        processedIds.push(receipt.id);
         continue;
       }
 
@@ -110,7 +152,8 @@ TASKS:
    - 2 to 4 bullet highlight names of the main items.`;
 
       try {
-        const response = await ai.models.generateContent({
+        const response = await withTimeout(
+          ai.models.generateContent({
           model: 'gemini-3.6-flash',
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           config: {
@@ -138,28 +181,33 @@ TASKS:
               required: ['summary', 'decoded_items'],
             },
           },
-        });
+          }),
+          GEMINI_TIMEOUT_MS,
+          'Gemini decode'
+        );
 
         const outputText = response.text?.trim() || '{}';
         const decodedResult = JSON.parse(outputText);
 
-        // Update items in database
+        // Update items in database (parallel; sequential updates on a
+        // big Costco receipt added seconds per receipt)
         if (Array.isArray(decodedResult.decoded_items)) {
-          for (let i = 0; i < decodedResult.decoded_items.length; i++) {
-            const dec = decodedResult.decoded_items[i];
-            const originalItem = items[i];
-            if (originalItem?.id) {
-              await supabase
+          const updates = decodedResult.decoded_items
+            .map((dec: any, i: number) => ({ dec, originalItem: items[i] }))
+            .filter(({ originalItem }: any) => originalItem?.id);
+          await Promise.all(
+            updates.map(({ dec, originalItem }: any) =>
+              supabase
                 .from('receipt_items')
                 .update({
                   item_description: dec.clarified_name || originalItem.item_description,
                   category: dec.sub_category || originalItem.category,
                 })
                 .eq('id', originalItem.id)
-                .eq('receipt_id', receipt.id);
-              totalItemsUpdated++;
-            }
-          }
+                .eq('receipt_id', receipt.id)
+            )
+          );
+          totalItemsUpdated += updates.length;
         }
 
         // Update receipt notes and raw_ocr_json
@@ -184,16 +232,32 @@ TASKS:
           .eq('user_id', user.id);
 
         processedIds.push(receipt.id);
-      } catch (geminiErr) {
-        console.error(`Error decoding receipt ${receipt.id}:`, geminiErr);
+        console.log(
+          `[batch-decode] done receipt ${receipt.id} in ${Date.now() - startedAt}ms`
+        );
+      } catch (geminiErr: any) {
+        // Surface the failure instead of silently reporting success;
+        // map key/quota errors to something actionable
+        const raw = geminiErr?.message || String(geminiErr);
+        const friendly = /api key|api_key|permission|unauthenticated/i.test(raw)
+          ? 'Gemini rejected the API key. Check GEMINI_API_KEY in Vercel / Google AI Studio.'
+          : /quota|rate limit|resource_exhausted|429/i.test(raw)
+            ? 'Gemini quota or rate limit hit. Wait a bit and try again.'
+            : raw;
+        console.error(`[batch-decode] failed receipt ${receipt.id} after ${Date.now() - startedAt}ms:`, raw);
+        failures.push({ id: receipt.id, vendor: receipt.vendor_name, error: friendly });
       }
     }
 
     return NextResponse.json({
-      success: true,
+      // Partial success is still success; failures ride along so the
+      // client can show exactly which receipts didn't decode and why
+      success: processedIds.length > 0 || failures.length === 0,
       processedCount: processedIds.length,
       totalItemsUpdated,
       processedIds,
+      failures,
+      remainingCount,
     });
   } catch (error: any) {
     console.error('Batch Decode Error:', error);
