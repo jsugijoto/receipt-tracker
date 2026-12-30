@@ -123,58 +123,50 @@ export default function Navbar() {
       </div>
     </header>
 
-    {/* Mobile bottom tab bar. Kept outside the backdrop-blur header:
-        backdrop-filter makes an ancestor the containing block for fixed
-        descendants, which clipped/misplaced this bar. Snap is a classic
-        raised center button: a cream "bubble" (same color as the bar,
-        so it reads as a notch bump in the bar) rises above the bar's
-        top edge with the green button inside it, ringed by breathing
-        room. The plain tabs sit at normal height, all four labels share
-        a baseline, and the bubble's bottom edge stops short of the
-        Snap label so nothing feels cramped. overflow-visible on the
-        nav/grid/link keeps the raised bubble from being clipped. */}
-    <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 overflow-visible bg-[#faf6ec]/95 backdrop-blur-md border-t border-slate-200 pb-safe">
-        <div className="grid grid-cols-4 overflow-visible">
+    {/* Mobile floating pill tab bar, detached from the bottom edge.
+        Kept outside the backdrop-blur header: backdrop-filter makes an
+        ancestor the containing block for fixed descendants, which
+        clipped/misplaced this bar. Snap sits in the middle as a green
+        circle inside the pill, the plain tabs are icon + label. */}
+    <nav className="sm:hidden fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40">
+        <div className="grid grid-cols-4 items-center rounded-full border border-slate-200 bg-[#faf6ec]/95 px-2 py-2 shadow-[0_10px_30px_rgb(90_74_40/0.22)] backdrop-blur-md">
           {[
             { href: '/', label: 'Home', Icon: LayoutDashboard },
             { href: '/analytics', label: 'Analytics', Icon: BarChart2 },
-            { href: '/purchases', label: 'Purchases', Icon: ShoppingBag },
             { href: '/upload', label: 'Snap', Icon: Camera },
-          ].map(({ href, label, Icon }) => (
-            <Link
-              key={href}
-              href={href}
-              aria-label={label}
-              className={`relative flex flex-col items-center overflow-visible pt-2.5 pb-2 text-[11px] leading-[14px] font-medium transition ${
-                pathname === href
-                  ? 'text-emerald-700'
-                  : 'text-slate-500 active:text-slate-900'
-              }`}
-            >
-              {href === '/upload' ? (
-                <>
-                  {/* Bubble: 60px cream circle, top 32px above the bar,
-                      bottom edge 28px into the bar, 6px clear of the
-                      label. Green button is 48px, leaving a 6px ring. */}
-                  <span className="absolute left-1/2 top-[-32px] z-10 flex h-[60px] w-[60px] -translate-x-1/2 items-center justify-center rounded-full border border-slate-200 bg-[#faf6ec] shadow-[0_-6px_16px_rgb(90_74_40/0.10)]">
-                    <span
-                      className={`flex h-12 w-12 items-center justify-center rounded-full text-white shadow-md transition ${
-                        pathname === href ? 'bg-emerald-700' : 'bg-emerald-600'
-                      }`}
-                    >
-                      <Icon className="w-5 h-5" />
-                    </span>
-                  </span>
-                  {/* Spacer matching the plain icon height, so the Snap
-                      label lines up with the other labels. */}
-                  <span className="h-5" aria-hidden="true" />
-                </>
-              ) : (
+            { href: '/purchases', label: 'Purchases', Icon: ShoppingBag },
+          ].map(({ href, label, Icon }) =>
+            href === '/upload' ? (
+              <Link
+                key={href}
+                href={href}
+                aria-label={label}
+                className="flex items-center justify-center"
+              >
+                <span
+                  className={`flex h-12 w-12 items-center justify-center rounded-full text-white shadow-md transition ${
+                    pathname === href ? 'bg-emerald-700' : 'bg-emerald-600 active:bg-emerald-700'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
+                </span>
+              </Link>
+            ) : (
+              <Link
+                key={href}
+                href={href}
+                aria-label={label}
+                className={`flex flex-col items-center rounded-full py-1.5 text-[11px] leading-[14px] font-medium transition ${
+                  pathname === href
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'text-slate-500 active:text-slate-900'
+                }`}
+              >
                 <Icon className="w-5 h-5" />
-              )}
-              <span className="mt-1">{label}</span>
-            </Link>
-          ))}
+                <span className="mt-1">{label}</span>
+              </Link>
+            )
+          )}
         </div>
     </nav>
     </>

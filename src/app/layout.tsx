@@ -34,9 +34,9 @@ export default function RootLayout({
     <html lang="en">
       <body className="bg-slate-50 text-slate-900 min-h-screen flex flex-col antialiased">
         <Navbar />
-        {/* Mobile bottom padding clears the tab bar, its safe area, and the
-            raised Snap bubble above the bar. */}
-        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:pb-6">
+        {/* Mobile bottom padding clears the floating pill tab bar and
+            its safe-area offset. */}
+        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:pb-6">
           {children}
         </main>
       </body>
