@@ -16,11 +16,15 @@ import {
   computeBalances,
   folderReceipts,
   memberLabel,
+  memberVenmo,
+  setMemberVenmo,
   type CollectionMember,
   type ReceiptSplit,
   type Settlement,
 } from '@/lib/sharing';
-import { X, Users, UserPlus, Loader2, Trash2, ArrowRight, Check } from 'lucide-react';
+import { venmoLink } from '@/lib/venmo';
+import VenmoQrModal from '@/components/VenmoQrModal';
+import { X, Users, UserPlus, Loader2, Trash2, ArrowRight, Check, Wallet, QrCode } from 'lucide-react';
 
 interface Props {
   collection: Collection;
@@ -44,6 +48,11 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
   const [settleFrom, setSettleFrom] = useState('');
   const [settleTo, setSettleTo] = useState('');
   const [settleAmount, setSettleAmount] = useState('');
+  const [me, setMe] = useState<{ id: string; email: string; venmo: string } | null>(null);
+  const [venmoDrafts, setVenmoDrafts] = useState<Record<string, string>>({});
+  const [inviteVenmo, setInviteVenmo] = useState('');
+  const [guestVenmo, setGuestVenmo] = useState('');
+  const [qrDebt, setQrDebt] = useState<{ href: string; title: string; subtitle: string } | null>(null);
 
   const reload = async () => {
     const [m, sp, st] = await Promise.all([
@@ -59,6 +68,16 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
 
   useEffect(() => {
     reload();
+    supabase.auth.getUser().then(({ data }: any) => {
+      const user = data?.user;
+      if (user) {
+        setMe({
+          id: user.id,
+          email: (user.email || '').toLowerCase(),
+          venmo: user.user_metadata?.venmo_username || '',
+        });
+      }
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collection.id]);
 
@@ -67,6 +86,12 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
     [members, receipts, collection.id, splits, settlements]
   );
   const guests = members.filter((m) => m.is_guest);
+  const isMe = (m: CollectionMember) =>
+    !!me && (m.user_id === me.id || (!!m.email && m.email.toLowerCase() === me.email));
+  // My own username may live in Settings (auth metadata) before it
+  // lands on my member row.
+  const venmoOf = (m: CollectionMember) => memberVenmo(m) || (isMe(m) ? me?.venmo || '' : '');
+
 
   const run = async (fn: () => Promise<{ error?: string }>) => {
     if (busy) return;
@@ -81,9 +106,25 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
     await reload();
   };
 
+  const handleVenmoSave = (m: CollectionMember) => {
+    const draft = venmoDrafts[m.id];
+    if (draft === undefined || draft.trim() === venmoOf(m)) return;
+    run(async () => {
+      const { error: err } = await setMemberVenmo(supabase, m.id, draft);
+      if (!err) {
+        setVenmoDrafts((d) => {
+          const next = { ...d };
+          delete next[m.id];
+          return next;
+        });
+      }
+      return { error: err };
+    });
+  };
+
   const handleInvite = () =>
     run(async () => {
-      const { error: err } = await inviteMember(
+      const { member, error: err } = await inviteMember(
         supabase,
         collection.id,
         inviteEmail,
@@ -91,7 +132,11 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
         claimGuestId || null
       );
       if (!err) {
+        if (member?.id && inviteVenmo.trim()) {
+          await setMemberVenmo(supabase, member.id, inviteVenmo);
+        }
         setInviteEmail('');
+        setInviteVenmo('');
         setClaimGuestId('');
       }
       return { error: err };
@@ -99,8 +144,14 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
 
   const handleGuest = () =>
     run(async () => {
-      const { error: err } = await addGuest(supabase, collection.id, guestName);
-      if (!err) setGuestName('');
+      const { member, error: err } = await addGuest(supabase, collection.id, guestName);
+      if (!err) {
+        if (member?.id && guestVenmo.trim()) {
+          await setMemberVenmo(supabase, member.id, guestVenmo);
+        }
+        setGuestName('');
+        setGuestVenmo('');
+      }
       return { error: err };
     });
 
@@ -195,27 +246,98 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
                         <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                           Who owes whom
                         </p>
-                        {debts.map((d, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center gap-2 text-sm bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-2"
-                          >
-                            <span className="font-medium truncate">{memberLabel(d.from)}</span>
-                            <ArrowRight className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
-                            <span className="font-medium truncate">{memberLabel(d.to)}</span>
-                            <span className="ml-auto font-mono tabular-nums font-bold">
-                              ${d.amount.toFixed(2)}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => handleSettle(d.from.id, d.to.id, d.amount)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-bold rounded-lg flex-shrink-0"
+                        {debts.map((d, idx) => {
+                          // Venmo charge goes to whoever confirms it, so
+                          // only offer it when I'm one side of the debt:
+                          // owed to me -> charge them, I owe -> pay them.
+                          const venmo =
+                            isMe(d.to) && venmoOf(d.from)
+                              ? {
+                                  label: 'Charge on Venmo',
+                                  href: venmoLink({
+                                    txn: 'charge',
+                                    username: venmoOf(d.from),
+                                    amount: d.amount,
+                                    note: `${collection.name} settle up`,
+                                  }),
+                                }
+                              : isMe(d.from) && venmoOf(d.to)
+                                ? {
+                                    label: 'Pay on Venmo',
+                                    href: venmoLink({
+                                      txn: 'pay',
+                                      username: venmoOf(d.to),
+                                      amount: d.amount,
+                                      note: `${collection.name} settle up`,
+                                    }),
+                                  }
+                                : null;
+                          const missingVenmoFor = isMe(d.to)
+                            ? !venmoOf(d.from) && memberLabel(d.from)
+                            : isMe(d.from)
+                              ? !venmoOf(d.to) && memberLabel(d.to)
+                              : null;
+                          return (
+                            <div
+                              key={idx}
+                              className="flex flex-wrap items-center gap-2 text-sm bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-2"
                             >
-                              <Check className="w-3 h-3" /> Settle
-                            </button>
-                          </div>
-                        ))}
+                              <span className="font-medium truncate">{memberLabel(d.from)}</span>
+                              <ArrowRight className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+                              <span className="font-medium truncate">{memberLabel(d.to)}</span>
+                              <span className="ml-auto font-mono tabular-nums font-bold">
+                                ${d.amount.toFixed(2)}
+                              </span>
+                              {venmo?.href && (
+                                <a
+                                  href={venmo.href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#008cff] hover:bg-[#0074d4] text-white text-[11px] font-bold rounded-lg flex-shrink-0"
+                                >
+                                  <Wallet className="w-3 h-3" /> {venmo.label}
+                                </a>
+                              )}
+                              {venmoOf(d.to) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const href = venmoLink({
+                                      txn: 'pay',
+                                      username: venmoOf(d.to),
+                                      amount: d.amount,
+                                      note: `${collection.name} settle up`,
+                                    });
+                                    if (href)
+                                      setQrDebt({
+                                        href,
+                                        title: `Pay ${memberLabel(d.to)} $${d.amount.toFixed(2)}`,
+                                        subtitle: `${memberLabel(d.from)} → ${memberLabel(d.to)} · ${collection.name} · @${venmoOf(d.to)}`,
+                                      });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-[#008cff]/40 text-[#0074d4] text-[11px] font-bold rounded-lg flex-shrink-0"
+                                >
+                                  <QrCode className="w-3 h-3" /> QR
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleSettle(d.from.id, d.to.id, d.amount)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-bold rounded-lg flex-shrink-0"
+                              >
+                                <Check className="w-3 h-3" /> Settle
+                              </button>
+                              {missingVenmoFor && (
+                                <p className="w-full text-[11px] text-slate-500">
+                                  Add {missingVenmoFor}&apos;s Venmo username below to charge/pay
+                                  with one tap. Amount and note prefill, you confirm in Venmo, then
+                                  tap Settle here.
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </>
@@ -250,6 +372,25 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
                         {m.display_name && m.email && (
                           <p className="text-[11px] text-slate-400 truncate">{m.email}</p>
                         )}
+                        <div className="mt-1 flex items-center gap-1">
+                          <span className="text-[11px] font-semibold text-[#008cff]">Venmo</span>
+                          <input
+                            type="text"
+                            value={venmoDrafts[m.id] ?? venmoOf(m)}
+                            onChange={(e) =>
+                              setVenmoDrafts((d) => ({ ...d, [m.id]: e.target.value }))
+                            }
+                            onBlur={() => handleVenmoSave(m)}
+                            onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+                            placeholder="@username"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            className="w-32 min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-[#008cff]/30"
+                          />
+                          {venmoOf(m) && (
+                            <span className="text-[11px] text-slate-400">@{venmoOf(m)}</span>
+                          )}
+                        </div>
                       </div>
                       {m.role === 'owner' ? (
                         <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">
@@ -341,6 +482,15 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
                     ))}
                   </select>
                 )}
+                <input
+                  type="text"
+                  value={inviteVenmo}
+                  onChange={(e) => setInviteVenmo(e.target.value)}
+                  placeholder="Venmo @username (optional)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  className={`${inputCls} w-full`}
+                />
                 <p className="text-[11px] text-slate-400">
                   No account yet? Invite stays pending and links when they sign up with that email.
                 </p>
@@ -369,6 +519,15 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
                     Add guest
                   </button>
                 </div>
+                <input
+                  type="text"
+                  value={guestVenmo}
+                  onChange={(e) => setGuestVenmo(e.target.value)}
+                  placeholder="Venmo @username (optional)"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  className={`${inputCls} w-full`}
+                />
                 <p className="text-[11px] text-slate-400">
                   Guests can owe, pay, and be assigned shares. Invite them by email later to claim
                   the guest and merge history.
@@ -450,6 +609,14 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
           )}
         </div>
       </div>
+      {qrDebt && (
+        <VenmoQrModal
+          href={qrDebt.href}
+          title={qrDebt.title}
+          subtitle={qrDebt.subtitle}
+          onClose={() => setQrDebt(null)}
+        />
+      )}
     </div>
   );
 }

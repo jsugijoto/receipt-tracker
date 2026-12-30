@@ -8,6 +8,7 @@ import { Receipt } from '@/lib/types';
 import { displayTip } from '@/lib/tip';
 import { getReceiptTags } from '@/lib/receipts';
 import { freeDailyLimit, pacificDayStart, pacificMonthStart } from '@/lib/usage';
+import { normalizeVenmoUsername } from '@/lib/venmo';
 
 const QUOTA_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it'];
 import {
@@ -19,6 +20,7 @@ import {
   Sparkles,
   HeartPulse,
   Palette,
+  Wallet,
   RefreshCw,
   Loader2,
   CheckCircle2,
@@ -39,6 +41,10 @@ export default function SettingsPage() {
   const [pingAt, setPingAt] = useState<string | null>(null);
   const [usage, setUsage] = useState<Record<string, { today: number; month: number }> | null>(null);
   const [usageMissing, setUsageMissing] = useState(false);
+  const [userId, setUserId] = useState<string | null>(null);
+  const [venmo, setVenmo] = useState('');
+  const [venmoSaved, setVenmoSaved] = useState<string | null>(null);
+  const [venmoBusy, setVenmoBusy] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -50,6 +56,8 @@ export default function SettingsPage() {
         return;
       }
       setEmail(user.email ?? null);
+      setUserId(user.id);
+      setVenmo(user.user_metadata?.venmo_username || '');
       const { data } = await supabase
         .from('receipts')
         .select('*')
@@ -91,6 +99,31 @@ export default function SettingsPage() {
       setPing('down');
       setPingAt(new Date().toLocaleTimeString());
     }
+  };
+
+  const saveVenmo = async () => {
+    const clean = normalizeVenmoUsername(venmo);
+    if (venmo.trim() && !clean) {
+      setVenmoSaved('That does not look like a Venmo username.');
+      return;
+    }
+    setVenmoBusy(true);
+    setVenmoSaved(null);
+    // Auth metadata always works; also stamp my folder member rows so
+    // other members' Pay buttons can find me. Column may not exist
+    // yet pre-migration, that part is best-effort.
+    const { error } = await supabase.auth.updateUser({
+      data: { venmo_username: clean || null },
+    });
+    if (userId) {
+      await supabase
+        .from('collection_members')
+        .update({ venmo_username: clean || null })
+        .eq('user_id', userId);
+    }
+    setVenmoBusy(false);
+    setVenmo(clean);
+    setVenmoSaved(error ? error.message : clean ? `Saved @${clean}` : 'Cleared.');
   };
 
   const handleSignOut = async () => {
@@ -164,6 +197,37 @@ export default function SettingsPage() {
         <button onClick={handleSignOut} className={`${rowBtn} mt-3 text-rose-600 hover:bg-rose-50`}>
           <LogOut className="h-4 w-4" /> Sign out
         </button>
+      </section>
+
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Wallet className="h-4 w-4 text-[#008cff]" /> Venmo
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          Your username, saved once. Shared-folder balances then get Charge/Pay on Venmo buttons with
+          the amount and note prefilled. You still confirm in Venmo, nothing is charged automatically.
+          Add other people&apos;s usernames in each folder&apos;s member list.
+        </p>
+        <div className="mt-3 flex gap-2">
+          <input
+            type="text"
+            value={venmo}
+            onChange={(e) => setVenmo(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && saveVenmo()}
+            placeholder="@username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-[#008cff]/30"
+          />
+          <button
+            onClick={saveVenmo}
+            disabled={venmoBusy}
+            className="flex-shrink-0 rounded-xl bg-[#008cff] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#0074d4] disabled:opacity-40"
+          >
+            {venmoBusy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+        {venmoSaved && <p className="mt-2 text-xs text-slate-500">{venmoSaved}</p>}
       </section>
 
       <section className={`${card} mt-4`}>

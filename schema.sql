@@ -468,3 +468,41 @@ CREATE POLICY "Owners delete settlements" ON public.settlements
   FOR DELETE USING (public.collection_role(collection_id) = 'owner');
 
 NOTIFY pgrst, 'reload schema';
+
+-- 12. Venmo usernames for settle-up links. Charge/Pay buttons build
+-- https://venmo.com/?txn=charge|pay&recipients=<user>&amount=<x>
+-- &note=<memo>&audience=private (prefilled, user confirms in Venmo).
+-- Safe to re-run.
+ALTER TABLE public.collection_members
+  ADD COLUMN IF NOT EXISTS venmo_username TEXT;
+
+-- Set a member/guest username: folder owner/editors, or the member
+-- themself. Security definer so only this column is writable this way.
+CREATE OR REPLACE FUNCTION public.set_member_venmo(
+  p_member UUID, p_username TEXT
+) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_row public.collection_members;
+  v_clean TEXT := nullif(regexp_replace(trim(coalesce(p_username, '')), '^@+', ''), '');
+BEGIN
+  SELECT * INTO v_row FROM public.collection_members WHERE id = p_member;
+  IF v_row.id IS NULL THEN
+    RAISE EXCEPTION 'Member not found';
+  END IF;
+  IF public.collection_role(v_row.collection_id) NOT IN ('owner', 'editor')
+     AND v_row.user_id IS DISTINCT FROM auth.uid()
+     AND lower(coalesce(v_row.email, '')) <> lower(coalesce(auth.jwt() ->> 'email', '')) THEN
+    RAISE EXCEPTION 'Only folder owners/editors can set Venmo usernames';
+  END IF;
+  IF v_clean IS NOT NULL AND v_clean !~ '^[A-Za-z0-9][A-Za-z0-9_-]{1,30}$' THEN
+    RAISE EXCEPTION 'Invalid Venmo username';
+  END IF;
+  UPDATE public.collection_members
+  SET venmo_username = v_clean
+  WHERE id = p_member
+  RETURNING * INTO v_row;
+  RETURN to_jsonb(v_row);
+END;
+$$;
+
+NOTIFY pgrst, 'reload schema';

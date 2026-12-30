@@ -6,6 +6,11 @@
 
 import type { Receipt } from '@/lib/types';
 import { getReceiptCollectionId } from '@/lib/collections';
+import {
+  normalizeVenmoUsername,
+  localVenmoUsername,
+  saveLocalVenmoUsername,
+} from '@/lib/venmo';
 
 export type MemberRole = 'owner' | 'editor' | 'viewer';
 
@@ -15,6 +20,7 @@ export interface CollectionMember {
   user_id?: string | null;
   email?: string | null;
   display_name?: string | null;
+  venmo_username?: string | null;
   is_guest?: boolean;
   role: MemberRole;
   status: 'pending' | 'accepted';
@@ -44,6 +50,40 @@ export interface Settlement {
 
 export function memberLabel(m: CollectionMember): string {
   return m.display_name || m.email || 'Member';
+}
+
+/** Member's Venmo username, column first, device fallback second. */
+export function memberVenmo(m: CollectionMember): string {
+  return normalizeVenmoUsername(m.venmo_username) || localVenmoUsername(m.id);
+}
+
+/**
+ * Save a member/guest Venmo username. Tries the set_member_venmo RPC
+ * (editors/owner or the member themself), then a direct update, then
+ * this device only, so it still works before the migration runs.
+ */
+export async function setMemberVenmo(
+  supabase: any,
+  memberId: string,
+  raw: string
+): Promise<{ username: string; error?: string; localOnly?: boolean }> {
+  const username = normalizeVenmoUsername(raw);
+  if (raw.trim() && !username) {
+    return { username: '', error: 'That does not look like a Venmo username.' };
+  }
+  saveLocalVenmoUsername(memberId, username);
+  const rpc = await supabase.rpc('set_member_venmo', {
+    p_member: memberId,
+    p_username: username || null,
+  });
+  if (!rpc.error) return { username };
+  const direct = await supabase
+    .from('collection_members')
+    .update({ venmo_username: username || null })
+    .eq('id', memberId);
+  if (!direct.error) return { username };
+  // Column/RPC missing (pre-migration) or RLS: kept on this device.
+  return { username, localOnly: true };
 }
 
 export async function fetchMembers(
