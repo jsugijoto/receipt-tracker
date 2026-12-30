@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS public.receipts (
     image_url TEXT,
     raw_ocr_json JSONB,
     notes TEXT,
+    tags TEXT[],
     created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -118,3 +119,15 @@ CREATE POLICY "Users can upload their own receipt images"
 CREATE POLICY "Users can delete their own receipt images"
     ON storage.objects FOR DELETE
     USING (bucket_id = 'receipts' AND (storage.foldername(name))[1] = auth.uid()::text);
+
+-- 8. Migration for existing databases: add the tags column the app writes.
+-- Safe to re-run. Also backfills any tags stashed in raw_ocr_json while the
+-- column was missing.
+ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS tags TEXT[];
+
+UPDATE public.receipts
+SET tags = ARRAY(SELECT jsonb_array_elements_text(raw_ocr_json -> 'tags'))
+WHERE tags IS NULL
+  AND jsonb_typeof(raw_ocr_json -> 'tags') = 'array';
+
+NOTIFY pgrst, 'reload schema';

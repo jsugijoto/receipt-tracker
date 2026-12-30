@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import imageCompression from 'browser-image-compression';
 import { createClient } from '@/lib/supabase/client';
 import { OCRParsedResult } from '@/lib/types';
+import { insertReceipt } from '@/lib/receipts';
 import TagInput from '@/components/TagInput';
 import {
   Camera,
@@ -333,9 +334,7 @@ export default function UploadPage() {
       }
 
       // 2. Insert into receipts table
-      const { data: receiptRow, error: receiptError } = await supabase
-        .from('receipts')
-        .insert({
+      const { data: receiptRow, error: receiptError } = await insertReceipt(supabase, {
           user_id: user.id,
           vendor_name: parsedData.vendor_name || 'Unknown Vendor',
           transaction_date: parsedData.transaction_date || new Date().toISOString().split('T')[0],
@@ -346,9 +345,7 @@ export default function UploadPage() {
           tags: tags.length > 0 ? tags : null,
           image_url: fileName,
           raw_ocr_json: parsedData,
-        })
-        .select()
-        .single();
+        });
 
       if (receiptError) throw receiptError;
 

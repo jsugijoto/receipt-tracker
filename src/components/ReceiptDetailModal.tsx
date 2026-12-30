@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { postJson } from '@/lib/api';
 import { Receipt, ReceiptItem, DecodedReceiptAI } from '@/lib/types';
 import { createClient } from '@/lib/supabase/client';
+import { updateReceipt } from '@/lib/receipts';
 import TagInput from '@/components/TagInput';
 import {
   X,
@@ -319,17 +320,14 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setIsSaving(true);
     try {
       // 1. Update receipts table
-      const { error: receiptErr } = await supabase
-        .from('receipts')
-        .update({
+      const { error: receiptErr } = await updateReceipt(supabase, receipt.id, {
           vendor_name: editVendor,
           transaction_date: editDate,
           total_amount: Number(editTotal) || 0,
           tax_amount: Number(editTax) || 0,
           category: editCategory,
           tags: editTags.length > 0 ? editTags : null,
-        })
-        .eq('id', receipt.id);
+        });
 
       if (receiptErr) throw receiptErr;
 
