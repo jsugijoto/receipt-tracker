@@ -2,8 +2,8 @@
 
 import type { ReceiptItem } from '@/lib/types';
 import { memberLabel, type CollectionMember } from '@/lib/sharing';
-import { computeItemShares, type ItemAssignments } from '@/lib/itemSplit';
-import { Users } from 'lucide-react';
+import { computeItemShares, type CoveredBy, type ItemAssignments } from '@/lib/itemSplit';
+import { Users, Heart } from 'lucide-react';
 
 interface Props {
   items: ReceiptItem[];
@@ -15,6 +15,8 @@ interface Props {
   total: number;
   paidByMemberId: string | null;
   onPaidByChange: (memberId: string | null) => void;
+  coveredBy?: CoveredBy;
+  onCoveredByChange?: (coveredBy: CoveredBy) => void;
 }
 
 /**
@@ -32,8 +34,18 @@ export default function ItemAssignment({
   total,
   paidByMemberId,
   onPaidByChange,
+  coveredBy = {},
+  onCoveredByChange,
 }: Props) {
-  const { shares, itemsSubtotal } = computeItemShares(items, assignments, members, tax, tip);
+  const payer = members.find((m) => m.id === paidByMemberId) || members.find((m) => m.role === 'owner') || members[0];
+  const { shares, itemsSubtotal } = computeItemShares(items, assignments, members, tax, tip, coveredBy);
+  const toggleCovered = (memberId: string) => {
+    if (!onCoveredByChange || !payer) return;
+    const next = { ...coveredBy };
+    if (next[memberId]) delete next[memberId];
+    else next[memberId] = payer.id;
+    onCoveredByChange(next);
+  };
   const sharesTotal = shares.reduce((s, p) => s + p.total, 0);
 
   const toggle = (itemIdx: number, memberId: string) => {
@@ -78,6 +90,35 @@ export default function ItemAssignment({
           Split everything equally
         </button>
       </div>
+
+      {onCoveredByChange && payer && members.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-semibold text-slate-600 inline-flex items-center gap-1">
+            <Heart className="w-3.5 h-3.5 text-rose-500" /> {memberLabel(payer)} is treating:
+          </span>
+          {members.filter((m) => m.id !== payer.id).map((m) => {
+            const on = !!coveredBy[m.id];
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => toggleCovered(m.id)}
+                aria-pressed={on}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                  on
+                    ? 'bg-rose-500 text-white border-rose-500'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-rose-300'
+                }`}
+              >
+                {on ? `Covering ${memberLabel(m)}` : `Cover ${memberLabel(m)}`}
+              </button>
+            );
+          })}
+          <span className="text-[11px] text-slate-400 w-full">
+            Covered people owe nothing and get no Venmo charge; {memberLabel(payer)} absorbs their share.
+          </span>
+        </div>
+      )}
 
       <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
         {items.map((item, idx) => {
@@ -150,6 +191,17 @@ export default function ItemAssignment({
               <tr key={p.member.id} className="border-b border-emerald-100/60 last:border-0">
                 <td className="px-3 py-1.5 font-sans font-medium text-slate-800">
                   {memberLabel(p.member)}
+                  {p.coveredById && (
+                    <span className="block text-[10px] font-semibold text-rose-600">
+                      covered by {memberLabel(members.find((m) => m.id === p.coveredById) || p.member)}
+                      {p.coveredAmount ? ` ($${p.coveredAmount.toFixed(2)})` : ''}
+                    </span>
+                  )}
+                  {!!p.coveringAmount && (
+                    <span className="block text-[10px] font-semibold text-rose-600">
+                      incl. ${p.coveringAmount.toFixed(2)} covering others
+                    </span>
+                  )}
                 </td>
                 <td className="text-right px-2 py-1.5">${p.subtotal.toFixed(2)}</td>
                 <td className="text-right px-2 py-1.5">${p.tax.toFixed(2)}</td>

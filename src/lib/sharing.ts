@@ -49,6 +49,7 @@ export interface Settlement {
 }
 
 import { nameFromEmail } from '@/lib/profile';
+import { parseCoveredBy, resolveCoverer } from '@/lib/itemSplit';
 
 export function memberLabel(m: CollectionMember): string {
   return m.display_name || nameFromEmail(m.email);
@@ -246,6 +247,9 @@ export interface Balance {
   owed: number;
   settledNet: number; // + received settlements, - sent
   net: number; // >0 should receive, <0 owes
+  coveredAmount: number; // share someone else treated them to
+  coveredByNames: string[];
+  coveringAmount: number; // share they absorbed treating others
 }
 
 export interface Debt {
@@ -268,7 +272,7 @@ export function computeBalances(
   const byId = new Map(members.map((m) => [m.id, m]));
   const owner = members.find((m) => m.role === 'owner') || members[0];
   const acc = new Map<string, Balance>(
-    members.map((m) => [m.id, { member: m, paid: 0, owed: 0, settledNet: 0, net: 0 }])
+    members.map((m) => [m.id, { member: m, paid: 0, owed: 0, settledNet: 0, net: 0, coveredAmount: 0, coveredByNames: [], coveringAmount: 0 }])
   );
   const splitsByReceipt = new Map<string, ReceiptSplit[]>();
   splits.forEach((s) => {
@@ -292,16 +296,44 @@ export function computeBalances(
     const explicit = (splitsByReceipt.get(r.id) || []).filter(
       (s) => s.member_id && acc.has(s.member_id)
     );
+    const owedBy = new Map<string, number>();
     if (explicit.length > 0) {
       explicit.forEach((s) => {
-        acc.get(s.member_id!)!.owed += Number(s.share_amount || 0);
+        owedBy.set(s.member_id!, (owedBy.get(s.member_id!) || 0) + Number(s.share_amount || 0));
       });
     } else if (members.length > 0) {
       const share = total / members.length;
-      members.forEach((m) => {
-        acc.get(m.id)!.owed += share;
-      });
+      members.forEach((m) => owedBy.set(m.id, share));
     }
+    // Covered ("I'm treating Jess"): their share moves to the
+    // coverer, so they owe nothing and get no Venmo charge. Splits
+    // saved after covering already fold this in (covered row is 0),
+    // so this also fixes equal splits and older saved splits.
+    const coveredBy = parseCoveredBy((r as any).raw_ocr_json?.covered_by);
+    const valid = new Set(members.map((m) => m.id));
+    // Label covered people even when saved splits already folded
+    // their share into the coverer (amount then unknown here).
+    for (const memberId of Object.keys(coveredBy)) {
+      const covererId = valid.has(memberId) ? resolveCoverer(memberId, coveredBy, valid) : null;
+      if (!covererId) continue;
+      const covered = acc.get(memberId)!;
+      const covererName = memberLabel(byId.get(covererId)!);
+      if (!covered.coveredByNames.includes(covererName)) covered.coveredByNames.push(covererName);
+    }
+    for (const [memberId, amount] of Array.from(owedBy.entries())) {
+      const covererId = resolveCoverer(memberId, coveredBy, valid);
+      if (!covererId || amount <= 0) continue;
+      owedBy.set(memberId, 0);
+      owedBy.set(covererId, (owedBy.get(covererId) || 0) + amount);
+      const covered = acc.get(memberId)!;
+      covered.coveredAmount += amount;
+      const covererName = memberLabel(byId.get(covererId)!);
+      if (!covered.coveredByNames.includes(covererName)) covered.coveredByNames.push(covererName);
+      acc.get(covererId)!.coveringAmount += amount;
+    }
+    owedBy.forEach((amount, memberId) => {
+      acc.get(memberId)!.owed += amount;
+    });
   });
 
   settlements.forEach((s) => {

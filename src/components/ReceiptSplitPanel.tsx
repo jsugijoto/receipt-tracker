@@ -29,7 +29,7 @@ import {
   type Settlement,
 } from '@/lib/sharing';
 import { nameFromEmail } from '@/lib/profile';
-import { computeItemShares, type ItemAssignments } from '@/lib/itemSplit';
+import { applyCovered, computeItemShares, parseCoveredBy, type CoveredBy, type ItemAssignments } from '@/lib/itemSplit';
 import { venmoLink } from '@/lib/venmo';
 import ItemAssignment from '@/components/ItemAssignment';
 import VenmoQrModal from '@/components/VenmoQrModal';
@@ -70,6 +70,7 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
   const [settlements, setSettlements] = useState<Settlement[]>([]);
   const [assignments, setAssignments] = useState<ItemAssignments>([]);
   const [paidByMemberId, setPaidByMemberId] = useState<string | null>(null);
+  const [coveredBy, setCoveredBy] = useState<CoveredBy>({});
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +115,7 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
         : []
     );
     setPaidByMemberId(receipt.paid_by_member_id || null);
+    setCoveredBy(parseCoveredBy(receipt.raw_ocr_json?.covered_by));
     setDirty(false);
     setError(null);
     setSavedNote(null);
@@ -153,20 +155,23 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
     if (members.length === 0) return [];
     if (items.length === 0) {
       const each = total / members.length;
-      return members.map((member) => ({
-        member,
-        subtotal: each,
-        tax: 0,
-        tip: 0,
-        total: Number(each.toFixed(2)),
-      }));
+      return applyCovered(
+        members.map((member) => ({
+          member,
+          subtotal: each,
+          tax: 0,
+          tip: 0,
+          total: Number(each.toFixed(2)),
+        })),
+        coveredBy
+      );
     }
-    const { shares: raw } = computeItemShares(items, assignments, members, tax, tip);
+    const { shares: raw } = computeItemShares(items, assignments, members, tax, tip, coveredBy);
     const sum = raw.reduce((s, p) => s + p.total, 0);
     if (sum <= 0 || Math.abs(sum - total) <= 0.02) return raw;
     const factor = total / sum;
     return raw.map((p) => ({ ...p, total: Number((p.total * factor).toFixed(2)) }));
-  }, [items, assignments, members, tax, tip, total]);
+  }, [items, assignments, members, tax, tip, total, coveredBy]);
 
   const { balances, debts } = useMemo(() => {
     const previewSplits: ReceiptSplit[] = shares.map((sh) => ({
@@ -179,11 +184,11 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
     }));
     return computeBalances(
       members,
-      [{ ...receipt, paid_by_member_id: paidByEffective }],
+      [{ ...receipt, paid_by_member_id: paidByEffective, raw_ocr_json: { ...(receipt.raw_ocr_json || {}), covered_by: coveredBy } }],
       previewSplits,
       settlements
     );
-  }, [members, shares, settlements, receipt, collection?.id, paidByEffective]);
+  }, [members, shares, settlements, receipt, collection?.id, paidByEffective, coveredBy]);
 
   const run = async (fn: () => Promise<{ error?: string }>) => {
     if (busy) return;
@@ -229,6 +234,7 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
       raw_ocr_json: {
         ...(receipt.raw_ocr_json || {}),
         item_assignments: assignments,
+        covered_by: coveredBy,
         ...(isSingle ? { single_split_collection_id: collection.id } : {}),
       },
     });
@@ -249,6 +255,7 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
       raw_ocr_json: {
         ...(receipt.raw_ocr_json || {}),
         item_assignments: assignments,
+        covered_by: coveredBy,
         ...(isSingle ? { single_split_collection_id: collection.id } : {}),
       },
     });
@@ -417,6 +424,11 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
                           pending invite
                         </span>
                       )}
+                      {coveredBy[m.id] && (
+                        <span className="ml-1.5 text-[10px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-full px-1.5 py-0.5">
+                          covered by {memberLabel(members.find((x) => x.id === coveredBy[m.id]) || m)}
+                        </span>
+                      )}
                       {m.role === 'owner' && (
                         <span className="ml-1.5 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-1.5 py-0.5">
                           paid / owner
@@ -563,6 +575,12 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
                   setDirty(true);
                   setSavedNote(null);
                 }}
+                coveredBy={coveredBy}
+                onCoveredByChange={(next) => {
+                  setCoveredBy(next);
+                  setDirty(true);
+                  setSavedNote(null);
+                }}
               />
 
               {/* Balances for this receipt */}
@@ -575,7 +593,14 @@ export default function ReceiptSplitPanel({ receipt, items, onReceiptChange }: P
                     key={b.member.id}
                     className="flex items-center justify-between text-sm bg-white border border-slate-100 rounded-xl px-3 py-2"
                   >
-                    <span className="font-medium truncate">{memberLabel(b.member)}</span>
+                    <span className="font-medium truncate">
+                      {memberLabel(b.member)}
+                      {b.coveredByNames.length > 0 && (
+                        <span className="ml-1.5 text-[10px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-full px-1.5 py-0.5">
+                          covered by {b.coveredByNames.join(', ')}
+                        </span>
+                      )}
+                    </span>
                     <span
                       className={`font-mono tabular-nums text-xs font-bold ${
                         b.net > 0.004

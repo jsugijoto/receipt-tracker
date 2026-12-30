@@ -17,7 +17,7 @@ import {
   memberLabel,
   type CollectionMember,
 } from '@/lib/sharing';
-import { computeItemShares, type ItemAssignments } from '@/lib/itemSplit';
+import { computeItemShares, parseCoveredBy, type CoveredBy, type ItemAssignments } from '@/lib/itemSplit';
 import {
   X,
   Calendar,
@@ -72,6 +72,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
   const [folderMembers, setFolderMembers] = useState<CollectionMember[]>([]);
   const [itemAssignments, setItemAssignments] = useState<ItemAssignments>([]);
   const [paidByMemberId, setPaidByMemberId] = useState<string | null>(null);
+  const [coveredBy, setCoveredBy] = useState<CoveredBy>({});
   const [editItems, setEditItems] = useState<ReceiptItem[]>([]);
 
   // AI Item Decoding States
@@ -102,6 +103,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         ? receipt.raw_ocr_json.item_assignments
         : []
     );
+    setCoveredBy(parseCoveredBy(receipt.raw_ocr_json?.covered_by));
     setSavedDecodedSuccess(false);
     setDecodeError(null);
 
@@ -180,6 +182,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         ? receipt.raw_ocr_json.item_assignments
         : []
     );
+    setCoveredBy(parseCoveredBy(receipt.raw_ocr_json?.covered_by));
     setEditItems([...items]);
     setIsEditing(true);
   };
@@ -274,7 +277,8 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
           itemAssignments,
           folderMembers,
           Number(editTax) || 0,
-          Number(editTip) || 0
+          Number(editTip) || 0,
+          coveredBy
         );
         await saveSplits(
           supabase,
@@ -400,6 +404,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
           raw_ocr_json: {
             ...(receipt.raw_ocr_json || {}),
             item_assignments: itemAssignments,
+            covered_by: coveredBy,
           },
         });
 
@@ -429,7 +434,8 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
           itemAssignments,
           folderMembers,
           Number(editTax) || 0,
-          Number(editTip) || 0
+          Number(editTip) || 0,
+          coveredBy
         );
         await saveSplits(
           supabase,
@@ -451,7 +457,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         collection_id: editCollectionId,
         paid_by_member_id: paidByMemberId,
         paid_by_email: folderMembers.find((m) => m.id === paidByMemberId)?.email || null,
-        raw_ocr_json: { ...(receipt.raw_ocr_json || {}), item_assignments: itemAssignments },
+        raw_ocr_json: { ...(receipt.raw_ocr_json || {}), item_assignments: itemAssignments, covered_by: coveredBy },
       };
 
       setItems(editItems);
@@ -1045,8 +1051,10 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                       tax={Number(editTax) || 0}
                       tip={Number(editTip) || 0}
                       total={Number(editTotal) || 0}
-                      paidByMemberId={paidByMemberId}
+                      paidByMemberId={paidByMemberId || folderMembers.find((m) => m.role === 'owner')?.id || null}
                       onPaidByChange={setPaidByMemberId}
+                      coveredBy={coveredBy}
+                      onCoveredByChange={setCoveredBy}
                     />
                   </div>
                 )}

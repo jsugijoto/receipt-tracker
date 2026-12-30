@@ -218,6 +218,11 @@ export default function SharedFolderPanel({ collection, receipts, onClose }: Pro
                         >
                           <span className="font-medium truncate">
                             {memberLabel(b.member)}
+                            {b.coveredByNames.length > 0 && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-full px-1.5 py-0.5">
+                                covered by {b.coveredByNames.join(', ')}
+                              </span>
+                            )}
                             {b.member.is_guest && (
                               <span className="ml-1.5 text-[10px] font-semibold text-slate-500 bg-slate-200 rounded-full px-1.5 py-0.5">
                                 guest
