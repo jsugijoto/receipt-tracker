@@ -47,10 +47,10 @@ export default function Navbar() {
         </Link>
 
         {/* Navigation & Actions */}
-        <div className="flex items-center gap-3">
+        <div className="hidden sm:flex items-center gap-3">
           <Link
             href="/"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/'
                 ? 'bg-slate-100 text-slate-900'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -62,7 +62,7 @@ export default function Navbar() {
 
           <Link
             href="/analytics"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/analytics'
                 ? 'bg-slate-100 text-slate-900'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -74,7 +74,7 @@ export default function Navbar() {
 
           <Link
             href="/purchases"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition ${
+            className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/purchases'
                 ? 'bg-slate-100 text-slate-900'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -86,7 +86,7 @@ export default function Navbar() {
 
           <Link
             href="/upload"
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition"
+            className="flex items-center gap-1.5 px-3.5 py-2.5 min-h-11 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition"
           >
             <Camera className="w-4 h-4" />
             <span>Snap Receipt</span>
@@ -100,7 +100,7 @@ export default function Navbar() {
               </div>
               <button
                 onClick={handleSignOut}
-                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition"
+                className="p-2.5 min-h-11 min-w-11 flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition"
                 title="Sign Out"
               >
                 <LogOut className="w-4 h-4" />
@@ -108,7 +108,45 @@ export default function Navbar() {
             </div>
           )}
         </div>
+
+        {userEmail && (
+          <button
+            onClick={handleSignOut}
+            className="sm:hidden p-2.5 min-h-11 min-w-11 flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition"
+            title="Sign Out"
+            aria-label="Sign Out"
+          >
+            <LogOut className="w-5 h-5" />
+          </button>
+        )}
       </div>
+
+      {/* Mobile bottom tab bar */}
+      <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe">
+        <div className="grid grid-cols-4">
+          {[
+            { href: '/', label: 'Home', Icon: LayoutDashboard },
+            { href: '/analytics', label: 'Analytics', Icon: BarChart2 },
+            { href: '/purchases', label: 'Purchases', Icon: ShoppingBag },
+            { href: '/upload', label: 'Snap', Icon: Camera },
+          ].map(({ href, label, Icon }) => (
+            <Link
+              key={href}
+              href={href}
+              className={`flex flex-col items-center justify-center gap-0.5 min-h-14 py-2 text-[11px] font-medium transition ${
+                pathname === href
+                  ? href === '/upload'
+                    ? 'text-emerald-700'
+                    : 'text-emerald-700'
+                  : 'text-slate-500 active:text-slate-900'
+              }`}
+            >
+              <Icon className={`w-5 h-5 ${href === '/upload' ? 'text-emerald-600' : ''}`} />
+              <span>{label}</span>
+            </Link>
+          ))}
+        </div>
+      </nav>
     </header>
   );
 }

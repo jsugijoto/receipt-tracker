@@ -53,7 +53,7 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-[80vh] flex items-center justify-center py-12 px-4 sm:px-6">
-      <div className="max-w-md w-full space-y-8 bg-white p-8 rounded-3xl border border-slate-200 shadow-xl">
+      <div className="max-w-md w-full space-y-8 bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-xl">
         {/* Header */}
         <div className="text-center">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-emerald-600 text-white shadow-md mb-4">
@@ -93,6 +93,8 @@ export default function LoginPage() {
               </div>
               <input
                 type="email"
+                autoComplete="email"
+                inputMode="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -112,6 +114,7 @@ export default function LoginPage() {
               </div>
               <input
                 type="password"
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
                 required
                 minLength={6}
                 value={password}

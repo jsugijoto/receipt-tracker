@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { postJson } from '@/lib/api';
 import { Receipt, ReceiptItem, DecodedReceiptAI } from '@/lib/types';
 import { createClient } from '@/lib/supabase/client';
 import TagInput from '@/components/TagInput';
@@ -142,10 +143,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     setSavedDecodedSuccess(false);
 
     try {
-      const res = await fetch('/api/ai/decode-items', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const { res: res, json: json } = await postJson('/api/ai/decode-items', {
           receiptId: receipt.id,
           vendor_name: receipt.vendor_name,
           category: receipt.category,
@@ -156,10 +154,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
             total_price: it.total_price,
             category: it.category,
           })),
-        }),
-      });
-
-      const json = await res.json();
+        });
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Failed to decode items.');
       }
@@ -242,10 +237,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
     if (editItems.length === 0) return;
     setIsAutoClarifyingEdit(true);
     try {
-      const res = await fetch('/api/ai/decode-items', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const { res: res, json: json } = await postJson('/api/ai/decode-items', {
           vendor_name: editVendor,
           category: editCategory,
           items: editItems.map((it) => ({
@@ -254,10 +246,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
             total_price: it.total_price,
             category: it.category,
           })),
-        }),
-      });
-
-      const json = await res.json();
+        });
       if (res.ok && json.success && Array.isArray(json.data.decoded_items)) {
         const clarified = editItems.map((it, idx) => {
           const dec = json.data.decoded_items[idx];
@@ -405,10 +394,10 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
   const isPdf = receipt.image_url?.toLowerCase().endsWith('.pdf');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
+      <div className="bg-white rounded-t-3xl sm:rounded-2xl shadow-xl max-w-2xl w-full h-[94dvh] sm:h-auto sm:max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           {!isEditing ? (
             <div>
               <h2 className="text-xl font-bold text-slate-900">{receipt.vendor_name}</h2>
@@ -437,7 +426,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
               <button
                 type="button"
                 onClick={handleStartEdit}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition"
+                className="inline-flex items-center gap-1 px-3 py-2.5 min-h-11 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition"
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>Edit</span>
@@ -445,7 +434,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
             )}
             <button
               onClick={onClose}
-              className="p-2 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
+              className="p-2.5 min-h-11 min-w-11 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
             >
               <X className="w-5 h-5" />
             </button>
@@ -453,7 +442,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
         </div>
 
         {/* Content Body */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain space-y-6 flex-1">
           {/* READ-ONLY VIEW */}
           {!isEditing ? (
             <>
@@ -638,8 +627,8 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                     No individual line items parsed for this receipt.
                   </div>
                 ) : (
-                  <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
-                    <table className="w-full text-left text-sm">
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-2xs">
+                    <table className="w-full min-w-[420px] text-left text-sm">
                       <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-semibold border-b border-slate-200">
                         <tr>
                           <th className="px-4 py-2.5">
@@ -754,6 +743,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                     <DollarSign className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.01"
                       value={editTotal}
                       onChange={(e) => setEditTotal(parseFloat(e.target.value) || 0)}
@@ -770,6 +760,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                     <DollarSign className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.01"
                       value={editTax}
                       onChange={(e) => {
@@ -868,6 +859,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                         <span className="text-[11px] text-slate-400">Qty</span>
                         <input
                           type="number"
+                      inputMode="decimal"
                           step="1"
                           min="1"
                           value={item.quantity}
@@ -879,6 +871,7 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                         <span className="text-[11px] text-slate-400">$</span>
                         <input
                           type="number"
+                      inputMode="decimal"
                           step="0.01"
                           value={item.total_price}
                           onChange={(e) => handleUpdateItem(idx, 'total_price', e.target.value)}

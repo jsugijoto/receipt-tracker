@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { postJson } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import imageCompression from 'browser-image-compression';
 import { createClient } from '@/lib/supabase/client';
@@ -69,11 +70,20 @@ export default function UploadPage() {
         const options = {
           maxSizeMB: 0.35, // Target max size 350 KB
           maxWidthOrHeight: 1600, // Perfect crisp resolution for Gemini OCR
-          useWebWorker: true,
+          useWebWorker: false,
           fileType: 'image/jpeg',
         };
 
-        const compressed = await imageCompression(file, options);
+        let compressed: File;
+        try {
+          compressed = await imageCompression(file, options);
+        } catch {
+          // HEIC or worker/canvas failures on mobile: send original if small enough
+          if (file.size > 3 * 1024 * 1024) {
+            throw new Error('Could not process this photo on your device. Try taking the photo again or choosing a JPEG.');
+          }
+          compressed = file;
+        }
         setCompressedSize(compressed.size);
         setSelectedFile(compressed);
 
@@ -161,16 +171,10 @@ export default function UploadPage() {
       });
 
       // Call Next.js /api/ocr route
-      const response = await fetch('/api/ocr', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const { res: response, json: result } = await postJson('/api/ocr', {
           imageBase64: base64Data,
           mimeType: mimeType || file.type || 'image/jpeg',
-        }),
-      });
-
-      const result = await response.json();
+        });
 
       if (!response.ok || !result.success) {
         if (response.status === 401) {
@@ -197,10 +201,7 @@ export default function UploadPage() {
     setIsClarifyingItems(true);
     setErrorMessage(null);
     try {
-      const res = await fetch('/api/ai/decode-items', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const { res: res, json: json } = await postJson('/api/ai/decode-items', {
           vendor_name: parsedData.vendor_name,
           category: parsedData.category,
           items: parsedData.items.map((it) => ({
@@ -209,10 +210,7 @@ export default function UploadPage() {
             total_price: it.total_price,
             category: it.category,
           })),
-        }),
-      });
-
-      const json = await res.json();
+        });
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Failed to clarify items');
       }
@@ -383,7 +381,7 @@ export default function UploadPage() {
   };
 
   return (
-    <div className="max-w-2xl mx-auto pb-16">
+    <div className="max-w-2xl mx-auto pb-8 sm:pb-16">
       {/* Page Title */}
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-slate-900">Snap & Process Receipt</h1>
@@ -449,7 +447,7 @@ export default function UploadPage() {
           </div>
 
           {/* Paste Screenshot Shortcut Hint */}
-          <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-center gap-2 text-xs text-slate-400">
+          <div className="mt-6 pt-4 border-t border-slate-100 hidden sm:flex items-center justify-center gap-2 text-xs text-slate-400">
             <Clipboard className="w-3.5 h-3.5" />
             <span>
               Tip: Press{' '}
@@ -605,6 +603,7 @@ export default function UploadPage() {
                   <DollarSign className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     value={parsedData.total_amount}
                     onChange={(e) =>
@@ -626,6 +625,7 @@ export default function UploadPage() {
                   <DollarSign className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     value={parsedData.tax_amount ?? ''}
                     onChange={(e) => {
@@ -745,6 +745,7 @@ export default function UploadPage() {
                     <span className="text-xs text-slate-400">Qty</span>
                     <input
                       type="number"
+                    inputMode="decimal"
                       step="1"
                       min="1"
                       value={item.quantity}
@@ -757,6 +758,7 @@ export default function UploadPage() {
                     <span className="text-xs text-slate-400">$</span>
                     <input
                       type="number"
+                    inputMode="decimal"
                       step="0.01"
                       value={item.total_price}
                       onChange={(e) => updateItemField(index, 'total_price', e.target.value)}
