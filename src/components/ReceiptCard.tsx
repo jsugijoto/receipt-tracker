@@ -4,9 +4,10 @@ import { Calendar, ChevronRight, ShoppingBag, Sparkles } from 'lucide-react';
 interface Props {
   receipt: Receipt;
   onClick: () => void;
+  isDuplicate?: boolean;
 }
 
-export default function ReceiptCard({ receipt, onClick }: Props) {
+export default function ReceiptCard({ receipt, onClick, isDuplicate }: Props) {
   const formattedDate = receipt.transaction_date;
   const formattedTotal = Number(receipt.total_amount).toFixed(2);
   const aiSummary =
@@ -52,6 +53,11 @@ export default function ReceiptCard({ receipt, onClick }: Props) {
               <Calendar className="w-3 h-3" />
               {formattedDate}
             </span>
+            {isDuplicate && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold border bg-amber-50 text-amber-700 border-amber-300">
+                Possible duplicate
+              </span>
+            )}
             <span>•</span>
             <span
               className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${getBadgeStyle(

@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { Receipt } from '@/lib/types';
 import ReceiptCard from '@/components/ReceiptCard';
+import { duplicateReceiptIds } from '@/lib/duplicates';
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
 import {
   Camera,
@@ -30,6 +31,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [showDuplicatesOnly, setShowDuplicatesOnly] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [activeReceipt, setActiveReceipt] = useState<Receipt | null>(null);
   const [isBatchDecoding, setIsBatchDecoding] = useState(false);
@@ -99,6 +101,8 @@ export default function DashboardPage() {
     fetchReceipts();
   }, []);
 
+  const duplicateIds = useMemo(() => duplicateReceiptIds(receipts), [receipts]);
+
   // Filtered receipts based on search and category
   const filteredReceipts = useMemo(() => {
     return receipts.filter((r) => {
@@ -107,9 +111,10 @@ export default function DashboardPage() {
         r.transaction_date.includes(searchQuery);
       const matchesCategory =
         selectedCategory === 'ALL' || r.category?.toLowerCase() === selectedCategory.toLowerCase();
-      return matchesSearch && matchesCategory;
+      const matchesDuplicate = !showDuplicatesOnly || duplicateIds.has(r.id);
+      return matchesSearch && matchesCategory && matchesDuplicate;
     });
-  }, [receipts, searchQuery, selectedCategory]);
+  }, [receipts, searchQuery, selectedCategory, showDuplicatesOnly, duplicateIds]);
 
   // Statistics Calculations
   const stats = useMemo(() => {
@@ -436,6 +441,18 @@ export default function DashboardPage() {
           >
             All
           </button>
+          {duplicateIds.size > 0 && (
+            <button
+              onClick={() => setShowDuplicatesOnly((v) => !v)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                showDuplicatesOnly
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'bg-amber-50 border border-amber-300 text-amber-700 hover:bg-amber-100'
+              }`}
+            >
+              Duplicates ({duplicateIds.size})
+            </button>
+          )}
           {categories.map((cat) => (
             <button
               key={cat}
@@ -500,6 +517,7 @@ export default function DashboardPage() {
               <ReceiptCard
                 key={receipt.id}
                 receipt={receipt}
+                isDuplicate={duplicateIds.has(receipt.id)}
                 onClick={() => setActiveReceipt(receipt)}
               />
             ))}

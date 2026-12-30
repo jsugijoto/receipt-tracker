@@ -7,6 +7,8 @@ import imageCompression from 'browser-image-compression';
 import { createClient } from '@/lib/supabase/client';
 import { OCRParsedResult } from '@/lib/types';
 import { insertReceipt } from '@/lib/receipts';
+import { findDuplicates, hashFile, type DuplicateMatch } from '@/lib/duplicates';
+import type { Receipt } from '@/lib/types';
 import TagInput from '@/components/TagInput';
 import {
   Camera,
@@ -47,6 +49,9 @@ export default function UploadPage() {
   const [tags, setTags] = useState<string[]>([]);
   const [isClarifyingItems, setIsClarifyingItems] = useState(false);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [existingReceipts, setExistingReceipts] = useState<Receipt[]>([]);
+  const [imageHash, setImageHash] = useState<string | null>(null);
+  const [duplicateAck, setDuplicateAck] = useState(false);
 
   // Core file processor (handles compression, preview, and OCR trigger)
   const processFile = async (file: File) => {
@@ -54,6 +59,8 @@ export default function UploadPage() {
     setParsedData(null);
     setAiSummary(null);
     setOriginalSize(file.size);
+    setDuplicateAck(false);
+    hashFile(file).then(setImageHash);
 
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 
@@ -186,6 +193,12 @@ export default function UploadPage() {
       }
 
       setParsedData(result.data);
+      supabase
+        .from('receipts')
+        .select('*')
+        .order('transaction_date', { ascending: false })
+        .limit(500)
+        .then(({ data }) => setExistingReceipts((data as Receipt[]) || []));
       if (result.data?.summary) {
         setAiSummary(result.data.summary);
       }
@@ -303,8 +316,24 @@ export default function UploadPage() {
     });
   };
 
+  const duplicateMatches: DuplicateMatch[] = parsedData
+    ? findDuplicates(
+        {
+          vendor_name: parsedData.vendor_name,
+          transaction_date: parsedData.transaction_date,
+          total_amount: Number(parsedData.total_amount) || 0,
+          image_hash: imageHash,
+        },
+        existingReceipts
+      )
+    : [];
+
   // Save parsed receipt and line items to Supabase
-  const handleSaveReceipt = async () => {
+  const handleSaveReceipt = async (saveAnyway = false) => {
+    if (duplicateMatches.length > 0 && !duplicateAck && !saveAnyway) {
+      setErrorMessage('This looks like a duplicate of a receipt you already saved. Review it below, then tap Save anyway if it is a separate purchase.');
+      return;
+    }
     if (!parsedData || !selectedFile) return;
     setIsSaving(true);
     setErrorMessage(null);
@@ -344,7 +373,7 @@ export default function UploadPage() {
           notes: parsedData.notes || null,
           tags: tags.length > 0 ? tags : null,
           image_url: fileName,
-          raw_ocr_json: parsedData,
+          raw_ocr_json: { ...parsedData, image_hash: imageHash },
         });
 
       if (receiptError) throw receiptError;
@@ -812,10 +841,52 @@ export default function UploadPage() {
             </div>
           </div>
 
+          {duplicateMatches.length > 0 && (
+            <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-sm">
+              <p className="font-bold text-amber-800 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4" /> Possible duplicate
+              </p>
+              <p className="text-amber-700 mt-1">
+                This matches {duplicateMatches.length === 1 ? 'a receipt' : `${duplicateMatches.length} receipts`} you already saved:
+              </p>
+              <ul className="mt-2 space-y-1.5">
+                {duplicateMatches.slice(0, 3).map(({ receipt, reason }) => (
+                  <li key={receipt.id} className="flex items-center justify-between gap-3 bg-white/70 rounded-xl px-3 py-2 border border-amber-200">
+                    <span className="min-w-0">
+                      <span className="font-semibold text-slate-900 block truncate">{receipt.vendor_name}</span>
+                      <span className="text-xs text-slate-500">{reason}</span>
+                    </span>
+                    <span className="text-right flex-shrink-0">
+                      <span className="font-mono tabular-nums font-bold text-slate-900 block">${Number(receipt.total_amount).toFixed(2)}</span>
+                      <span className="text-xs text-slate-500 font-mono">{receipt.transaction_date}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex gap-2 mt-3">
+                <button
+                  type="button"
+                  onClick={() => { setDuplicateAck(true); handleSaveReceipt(true); }}
+                  disabled={isSaving}
+                  className="flex-1 min-h-11 px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-xl transition disabled:opacity-60"
+                >
+                  Save anyway
+                </button>
+                <button
+                  type="button"
+                  onClick={() => router.push('/')}
+                  className="flex-1 min-h-11 px-4 py-2.5 bg-white border border-amber-300 text-amber-800 font-semibold rounded-xl transition"
+                >
+                  Discard, it is a duplicate
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Confirm & Save Button */}
           <button
             type="button"
-            onClick={handleSaveReceipt}
+            onClick={() => handleSaveReceipt()}
             disabled={isSaving}
             className="w-full py-3.5 px-6 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl shadow-lg transition flex items-center justify-center gap-2 text-base disabled:opacity-60"
           >
