@@ -94,7 +94,8 @@ Supabase free tier pauses if inactive for 7 days. To ensure it stays awake forev
    ```
    https://your-project.vercel.app/api/ping
    ```
-3. Set the schedule to run **once every 3 days**.
+3. Set the schedule to run **once a day** (Supabase wants a few requests each day to count as activity).
+4. Optional: point an uptime monitor at the same URL — `/api/ping` returns **503** when Supabase is unreachable, so you'll get alerted instead of a false "healthy".
 
 ---
 
