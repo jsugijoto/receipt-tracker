@@ -62,7 +62,13 @@ export async function updateReceipt(
     .from('receipts')
     .update({
       ...rest,
-      raw_ocr_json: { ...(existing?.raw_ocr_json || {}), ...stash },
+      // Payload raw_ocr_json (e.g. fresh reprocess results) wins over
+      // the stored copy; stashed optional columns ride on top.
+      raw_ocr_json: {
+        ...(existing?.raw_ocr_json || {}),
+        ...(rest.raw_ocr_json || {}),
+        ...stash,
+      },
     })
     .eq('id', id);
 }
