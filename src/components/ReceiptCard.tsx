@@ -1,15 +1,25 @@
 import { Receipt } from '@/lib/types';
 import { displayTip } from '@/lib/tip';
-import { Calendar, ChevronRight, Folder, ShoppingBag, Sparkles } from 'lucide-react';
+import { Calendar, Check, ChevronRight, Folder, ShoppingBag, Sparkles } from 'lucide-react';
 
 interface Props {
   receipt: Receipt;
   onClick: () => void;
   isDuplicate?: boolean;
   collectionName?: string | null;
+  /** Bulk-select mode: click toggles selection instead of opening. */
+  selectMode?: boolean;
+  selected?: boolean;
 }
 
-export default function ReceiptCard({ receipt, onClick, isDuplicate, collectionName }: Props) {
+export default function ReceiptCard({
+  receipt,
+  onClick,
+  isDuplicate,
+  collectionName,
+  selectMode,
+  selected,
+}: Props) {
   const formattedDate = receipt.transaction_date;
   const formattedTotal = Number(receipt.total_amount).toFixed(2);
   const aiSummary =
@@ -40,9 +50,25 @@ export default function ReceiptCard({ receipt, onClick, isDuplicate, collectionN
   return (
     <div
       onClick={onClick}
-      className="receipt-card group p-4 bg-white rounded-2xl shadow-sm border border-slate-200 hover:border-emerald-300 hover:shadow-md transition cursor-pointer flex items-center justify-between gap-4"
+      className={`receipt-card group p-4 bg-white rounded-2xl shadow-sm border hover:shadow-md transition cursor-pointer flex items-center justify-between gap-4 ${
+        selectMode && selected
+          ? 'border-emerald-500 ring-2 ring-emerald-500/30'
+          : 'border-slate-200 hover:border-emerald-300'
+      }`}
     >
       <div className="flex items-center gap-3.5 min-w-0">
+        {selectMode && (
+          <span
+            aria-hidden
+            className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${
+              selected
+                ? 'bg-emerald-600 border-emerald-600 text-white'
+                : 'border-slate-300 text-transparent'
+            }`}
+          >
+            <Check className="w-3.5 h-3.5" />
+          </span>
+        )}
         <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-center text-slate-600 group-hover:bg-emerald-50 group-hover:text-emerald-600 group-hover:border-emerald-200 transition flex-shrink-0">
           <ShoppingBag className="w-5 h-5" />
         </div>

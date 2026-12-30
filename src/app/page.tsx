@@ -12,6 +12,7 @@ import { isRestaurantReceipt, isReprocessed, needsTipReprocess } from '@/lib/res
 import ReceiptDetailModal from '@/components/ReceiptDetailModal';
 import SharedFolderPanel from '@/components/SharedFolderPanel';
 import { acceptPendingInvites } from '@/lib/sharing';
+import { updateReceipt } from '@/lib/receipts';
 import {
   fetchCollections,
   createCollection,
@@ -38,6 +39,9 @@ import {
   Plus,
   Pencil,
   Trash2,
+  CheckSquare,
+  FolderInput,
+  FolderX,
 } from 'lucide-react';
 
 export default function DashboardPage() {
@@ -73,6 +77,13 @@ export default function DashboardPage() {
     current: string;
   } | null>(null);
   const [reprocessSelection, setReprocessSelection] = useState<string[] | null>(null);
+  // Bulk filing: select receipts, then add/move/remove folder.
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [showFolderPicker, setShowFolderPicker] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null);
+  const [bulkNewFolder, setBulkNewFolder] = useState('');
   const reprocessCancelRef = useRef(false);
 
   // Fetch receipts for authenticated user
@@ -224,6 +235,94 @@ export default function DashboardPage() {
       prev.map((r) => (getReceiptCollectionId(r) === col.id ? { ...r, collection_id: null } : r))
     );
     if (selectedCollection === col.id) setSelectedCollection('ALL');
+  };
+
+  const toggleSelected = (id: string) =>
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds([]);
+    setShowFolderPicker(false);
+  };
+
+  /**
+   * Bulk add/move/remove folder for selected receipts. targetId null
+   * removes from folder (single-receipt split groups are left alone,
+   * they aren't folders). Moving a split receipt into a folder keeps
+   * its split history in the hidden group; the folder splits it
+   * equally until items are reassigned in the receipt.
+   */
+  const handleBulkMove = async (targetId: string | null, targetName?: string) => {
+    if (bulkBusy || selectedIds.length === 0) return;
+    const realFolderIds = new Set(collections.map((c) => c.id));
+    const targets = receipts.filter((r) => {
+      if (!selectedIds.includes(r.id)) return false;
+      if (targetId === null) {
+        const cur = getReceiptCollectionId(r);
+        return !!cur && realFolderIds.has(cur);
+      }
+      return getReceiptCollectionId(r) !== targetId;
+    });
+    if (targets.length === 0) {
+      setBulkMessage(
+        targetId === null
+          ? 'None of the selected receipts are in a folder.'
+          : 'Selected receipts are already in that folder.'
+      );
+      setShowFolderPicker(false);
+      return;
+    }
+    setBulkBusy(true);
+    setBulkMessage(null);
+    let ok = 0;
+    const okIds = new Set<string>();
+    const failed: string[] = [];
+    for (const r of targets) {
+      const { error } = await updateReceipt(supabase, r.id, {
+        collection_id: targetId,
+        raw_ocr_json: { ...(r.raw_ocr_json || {}), collection_id: targetId },
+      });
+      if (error) failed.push(r.vendor_name);
+      else { ok++; okIds.add(r.id); }
+    }
+    if (ok > 0) {
+      setReceipts((prev) =>
+        prev.map((r) =>
+          okIds.has(r.id)
+            ? {
+                ...r,
+                collection_id: targetId,
+                raw_ocr_json: { ...(r.raw_ocr_json || {}), collection_id: targetId },
+              }
+            : r
+        )
+      );
+    }
+    setBulkBusy(false);
+    setShowFolderPicker(false);
+    setBulkMessage(
+      failed.length === 0
+        ? targetId === null
+          ? `Removed ${ok} receipt${ok === 1 ? '' : 's'} from folder.`
+          : `Filed ${ok} receipt${ok === 1 ? '' : 's'} in ${targetName || 'folder'}.`
+        : `Filed ${ok}, couldn't move: ${failed.join(', ')}`
+    );
+    exitSelectMode();
+  };
+
+  const handleBulkNewFolder = async () => {
+    if (!bulkNewFolder.trim() || bulkBusy) return;
+    setBulkBusy(true);
+    const { collection, error } = await createCollection(supabase, bulkNewFolder);
+    setBulkBusy(false);
+    if (error || !collection) {
+      setBulkMessage(error || 'Could not create folder.');
+      return;
+    }
+    setCollections((prev) => [...prev, collection]);
+    setBulkNewFolder('');
+    await handleBulkMove(collection.id, collection.name);
   };
 
   // Count receipts that haven't been AI-decoded yet
@@ -774,6 +873,24 @@ export default function DashboardPage() {
               {receipts.length} · ${stats.totalSpent.toFixed(2)}
             </p>
           </button>
+          <button
+            type="button"
+            onClick={() => setSelectedCollection(selectedCollection === 'NONE' ? 'ALL' : 'NONE')}
+            className={`flex-shrink-0 text-left p-3.5 rounded-2xl border w-36 transition ${
+              selectedCollection === 'NONE'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                : 'bg-white border-dashed border-slate-300 hover:border-emerald-300'
+            }`}
+          >
+            <FolderX className="w-5 h-5 mb-1.5" />
+            <p className="text-sm font-bold truncate">No folder</p>
+            <p className={`text-[11px] font-mono tabular-nums ${selectedCollection === 'NONE' ? 'text-emerald-100' : 'text-slate-500'}`}>
+              {receipts.filter((r) => !getReceiptCollectionId(r)).length} unfiled
+            </p>
+            <p className={`text-[11px] ${selectedCollection === 'NONE' ? 'text-emerald-100' : 'text-slate-400'}`}>
+              tap Select below to file in bulk
+            </p>
+          </button>
           {collections.map((col) => {
             const cs = collectionStats(receipts, col.id);
             const active = selectedCollection === col.id;
@@ -874,8 +991,63 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {bulkMessage && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl border text-xs font-medium bg-emerald-50 border-emerald-200 text-emerald-800">
+          <span>{bulkMessage}</span>
+          <button onClick={() => setBulkMessage(null)} className="text-slate-400 hover:text-slate-600 flex-shrink-0">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Receipts List */}
       <div>
+        <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-sm font-bold text-slate-800">
+            {selectMode
+              ? `${selectedIds.length} selected`
+              : selectedCollection === 'NONE'
+                ? 'Unfiled receipts'
+                : 'Receipts'}
+          </h3>
+          <div className="flex items-center gap-2">
+            {selectMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(filteredReceipts.map((r) => r.id))}
+                  className="text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 rounded-xl transition"
+                >
+                  Select all shown ({filteredReceipts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 px-2.5 py-1.5 rounded-xl transition"
+                >
+                  Clear
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+              className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1.5 rounded-xl border transition ${
+                selectMode
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+              }`}
+            >
+              <CheckSquare className="w-3.5 h-3.5" /> {selectMode ? 'Done' : 'Select'}
+            </button>
+          </div>
+        </div>
+        {!selectMode && (
+          <p className="text-[11px] text-slate-400 mb-2.5">
+            Tip: tap Select to add existing receipts to a folder in bulk, or open a receipt to
+            file just that one.
+          </p>
+        )}
         {loading ? (
           <div className="py-20 text-center text-slate-400 flex flex-col items-center justify-center gap-2">
             <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
@@ -924,12 +1096,146 @@ export default function DashboardPage() {
                 receipt={receipt}
                 isDuplicate={duplicateIds.has(receipt.id)}
                 collectionName={collections.find((c) => c.id === getReceiptCollectionId(receipt))?.name || null}
-                onClick={() => setActiveReceipt(receipt)}
+                selectMode={selectMode}
+                selected={selectedIds.includes(receipt.id)}
+                onClick={() =>
+                  selectMode ? toggleSelected(receipt.id) : setActiveReceipt(receipt)
+                }
               />
             ))}
           </div>
         )}
       </div>
+
+      {/* Bulk action bar, floats above the tab pill */}
+      {selectMode && selectedIds.length > 0 && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-28 sm:bottom-8 z-40 flex items-center gap-2 bg-slate-900 text-white rounded-2xl shadow-xl px-3 py-2.5 max-w-[calc(100vw-2rem)]">
+          <span className="text-xs font-bold whitespace-nowrap">
+            {selectedIds.length} selected
+          </span>
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onClick={() => setShowFolderPicker(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-11 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-bold rounded-xl whitespace-nowrap"
+          >
+            <FolderInput className="w-4 h-4" /> Add to folder
+          </button>
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onClick={() => handleBulkMove(null)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-11 bg-white/10 hover:bg-white/20 disabled:opacity-40 text-xs font-semibold rounded-xl whitespace-nowrap"
+          >
+            <FolderX className="w-4 h-4" /> Remove
+          </button>
+          <button
+            type="button"
+            onClick={exitSelectMode}
+            className="p-2 rounded-xl hover:bg-white/10"
+            aria-label="Cancel selection"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Folder picker for bulk filing */}
+      {showFolderPicker && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-t-3xl sm:rounded-2xl shadow-xl max-w-md w-full max-h-[88dvh] flex flex-col overflow-hidden border border-slate-200">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FolderInput className="w-5 h-5 text-emerald-600" /> Add to folder
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {selectedIds.length} receipt{selectedIds.length === 1 ? '' : 's'} selected.
+                  Picking a folder also moves receipts out of their current one.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowFolderPicker(false)}
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto p-4 space-y-2">
+              {collections.map((col) => {
+                const cs = collectionStats(receipts, col.id);
+                const already = receipts.filter(
+                  (r) => selectedIds.includes(r.id) && getReceiptCollectionId(r) === col.id
+                ).length;
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => handleBulkMove(col.id, col.name)}
+                    className="w-full flex items-center gap-3 text-left p-3.5 rounded-2xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/50 disabled:opacity-40 transition"
+                  >
+                    <Folder className="w-5 h-5 text-emerald-600 flex-shrink-0" />
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm font-bold truncate">
+                        {col.emoji ? `${col.emoji} ` : ''}
+                        {col.name}
+                      </span>
+                      <span className="block text-[11px] text-slate-500 font-mono tabular-nums">
+                        {cs.count} receipt{cs.count === 1 ? '' : 's'} · ${cs.total.toFixed(2)}
+                        {already > 0 ? ` · ${already} already here` : ''}
+                      </span>
+                    </span>
+                    {bulkBusy && <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />}
+                  </button>
+                );
+              })}
+              {collections.length === 0 && (
+                <p className="text-xs text-slate-500">No folders yet. Create one below.</p>
+              )}
+              <div className="flex gap-2 pt-1">
+                <input
+                  type="text"
+                  value={bulkNewFolder}
+                  onChange={(e) => setBulkNewFolder(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleBulkNewFolder()}
+                  placeholder="New folder, e.g. Japan"
+                  className="flex-1 min-w-0 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                />
+                <button
+                  type="button"
+                  disabled={bulkBusy || !bulkNewFolder.trim()}
+                  onClick={handleBulkNewFolder}
+                  className="inline-flex items-center gap-1 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-xl flex-shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Create + file
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkMove(null)}
+                className="w-full flex items-center gap-3 text-left p-3.5 rounded-2xl border border-dashed border-slate-300 hover:border-rose-300 hover:bg-rose-50/50 disabled:opacity-40 transition"
+              >
+                <FolderX className="w-5 h-5 text-slate-500 flex-shrink-0" />
+                <span className="text-sm font-semibold">Remove from folder</span>
+              </button>
+              {receipts.some(
+                (r) =>
+                  selectedIds.includes(r.id) &&
+                  r.raw_ocr_json?.single_split_collection_id &&
+                  getReceiptCollectionId(r) === r.raw_ocr_json.single_split_collection_id
+              ) && (
+                <p className="text-[11px] text-slate-500">
+                  Some selected receipts have a single-receipt split. Moving them into a folder
+                  keeps that split history separate; the folder splits them equally until you
+                  reassign items in the receipt.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {sharedFolder && (
         <SharedFolderPanel

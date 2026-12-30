@@ -592,6 +592,60 @@ export default function ReceiptDetailModal({ receipt, onClose, onDeleted, onUpda
                 </div>
               </div>
 
+              {/* Folder assignment, discoverable without Edit mode */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider flex items-center gap-1.5 flex-shrink-0">
+                  <Folder className="w-3.5 h-3.5 text-emerald-600" />
+                  {collections.some((c) => c.id === getReceiptCollectionId(receipt))
+                    ? 'Folder'
+                    : 'Add to folder'}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <CollectionPicker
+                    collections={collections}
+                    value={
+                      collections.some((c) => c.id === getReceiptCollectionId(receipt))
+                        ? getReceiptCollectionId(receipt)
+                        : null
+                    }
+                    onChange={async (folderId) => {
+                      const { error } = await updateReceipt(supabase, receipt.id, {
+                        collection_id: folderId,
+                        raw_ocr_json: {
+                          ...(receipt.raw_ocr_json || {}),
+                          collection_id: folderId,
+                        },
+                      });
+                      if (error) {
+                        alert('Could not move receipt: ' + error.message);
+                        return;
+                      }
+                      setEditCollectionId(folderId);
+                      onUpdated?.({
+                        ...receipt,
+                        collection_id: folderId,
+                        raw_ocr_json: {
+                          ...(receipt.raw_ocr_json || {}),
+                          collection_id: folderId,
+                        },
+                      });
+                    }}
+                    onCollectionsChange={(next) => {
+                      setCollections(next);
+                      onCollectionsChange?.(next);
+                    }}
+                  />
+                </div>
+              </div>
+              {receipt.raw_ocr_json?.single_split_collection_id &&
+                getReceiptCollectionId(receipt) ===
+                  receipt.raw_ocr_json.single_split_collection_id && (
+                  <p className="-mt-3 text-[11px] text-slate-500">
+                    This receipt has a single-receipt split and no folder. Filing it above keeps
+                    that split history separate.
+                  </p>
+                )}
+
               {/* Line Items Section */}
               <div className="space-y-3">
                 {/* Header with AI controls */}
