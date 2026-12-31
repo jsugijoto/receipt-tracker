@@ -19,6 +19,8 @@ export interface ParsedEmail {
   subject: string;
   from: string;
   date: string; // raw header value
+  messageId: string;
+  senders: string[]; // From + forwarding headers, for allowlist checks
   text: string;
   attachments: EmailAttachment[];
 }
@@ -143,6 +145,13 @@ export function parseEml(raw: string): ParsedEmail {
     subject: decodeEncodedWords(root.headers['subject'] || ''),
     from: decodeEncodedWords(root.headers['from'] || ''),
     date: root.headers['date'] || '',
+    messageId: (root.headers['message-id'] || '').replace(/[<>]/g, '').trim(),
+    senders: [
+      root.headers['from'] || '',
+      root.headers['x-forwarded-for'] || '',
+      root.headers['resent-from'] || '',
+      root.headers['x-original-from'] || '',
+    ].filter(Boolean),
     text: '',
     attachments: [],
   };

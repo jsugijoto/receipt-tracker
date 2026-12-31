@@ -12,6 +12,7 @@ import { normalizeVenmoUsername } from '@/lib/venmo';
 import { resolveDisplayName, saveDisplayName, syncMyDisplayName } from '@/lib/profile';
 import { useBatchDecode, confirmDecode } from '@/lib/useBatchDecode';
 import { receiptNeedsDecode } from '@/lib/decodeDetect';
+import ForwardingImport from '@/components/ForwardingImport';
 import { friendlyPasskeyError, passkeySupported } from '@/lib/passkey';
 import {
   ACCOUNTS_CHANGED_EVENT,
@@ -752,12 +753,7 @@ export default function SettingsPage() {
             <span className="font-semibold text-slate-700">Apple Mail:</span> drag the email into
             Files, or select all and copy, then paste on the Snap tab.
           </p>
-          <p>
-            No forwarding address yet: that needs an inbound-email service (another account to
-            secure, free tiers cap volume), and Gmail auto-import needs Google OAuth approval.
-            If email volume ever justifies it, a signed webhook into this same importer is the
-            upgrade path.
-          </p>
+          <ForwardingImport />
         </div>
         <Link href="/upload" className={rowBtn}>
           <Mail className="h-4 w-4" /> Import an email receipt

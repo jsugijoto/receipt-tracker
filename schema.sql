@@ -1248,3 +1248,181 @@ GRANT EXECUTE ON FUNCTION public.set_my_display_name(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.log_ai_usage(TEXT, TEXT, BOOLEAN) TO authenticated;
 
 NOTIFY pgrst, 'reload schema';
+
+-- 17. Forwarding-address email import (Cloudflare Email Routing -> Worker
+-- -> signed webhook -> this RPC). No Gmail OAuth, no service-role key:
+-- the webhook calls ingest_forwarded_email as anon, and the per-address
+-- token (stored only as a SHA-256 hash) is the credential. Run this
+-- section once in the Supabase SQL Editor.
+CREATE TABLE IF NOT EXISTS public.email_import_addresses (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    label TEXT NOT NULL CHECK (label IN ('Personal','Business')),
+    token_hash TEXT NOT NULL UNIQUE,
+    token_hint TEXT NOT NULL,
+    sender_allowlist TEXT[] NOT NULL DEFAULT '{}',
+    auto_save BOOLEAN NOT NULL DEFAULT false,
+    enabled BOOLEAN NOT NULL DEFAULT true,
+    last_used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, label)
+);
+CREATE TABLE IF NOT EXISTS public.email_import_queue (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    address_id UUID REFERENCES public.email_import_addresses(id) ON DELETE SET NULL,
+    label TEXT NOT NULL,
+    message_id TEXT NOT NULL DEFAULT '',
+    from_addr TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    parsed JSONB NOT NULL DEFAULT '{}'::jsonb,
+    attachment JSONB,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','saved','discarded')),
+    receipt_id UUID REFERENCES public.receipts(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_queue_dedupe
+  ON public.email_import_queue(user_id, message_id) WHERE message_id <> '';
+CREATE INDEX IF NOT EXISTS idx_email_queue_user_status
+  ON public.email_import_queue(user_id, status, created_at DESC);
+ALTER TABLE public.email_import_addresses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.email_import_queue ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "own email import addresses" ON public.email_import_addresses;
+CREATE POLICY "own email import addresses" ON public.email_import_addresses
+  FOR SELECT USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "update own email import addresses" ON public.email_import_addresses;
+CREATE POLICY "update own email import addresses" ON public.email_import_addresses
+  FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "delete own email import addresses" ON public.email_import_addresses;
+CREATE POLICY "delete own email import addresses" ON public.email_import_addresses
+  FOR DELETE USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "own email import queue" ON public.email_import_queue;
+CREATE POLICY "own email import queue" ON public.email_import_queue
+  FOR SELECT USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "update own email import queue" ON public.email_import_queue;
+CREATE POLICY "update own email import queue" ON public.email_import_queue
+  FOR UPDATE USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "delete own email import queue" ON public.email_import_queue;
+CREATE POLICY "delete own email import queue" ON public.email_import_queue
+  FOR DELETE USING (auth.uid() = user_id);
+
+CREATE OR REPLACE FUNCTION public.guard_email_address_write()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF auth.uid() IS NOT NULL THEN
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id
+       OR NEW.token_hash IS DISTINCT FROM OLD.token_hash
+       OR NEW.label IS DISTINCT FROM OLD.label THEN
+      RAISE EXCEPTION 'Address identity cannot be changed; rotate instead';
+    END IF;
+    NEW.sender_allowlist := ARRAY(
+      SELECT DISTINCT lower(trim(x)) FROM unnest(coalesce(NEW.sender_allowlist,'{}')) x
+      WHERE trim(x) <> '' LIMIT 50);
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS guard_email_address_write ON public.email_import_addresses;
+CREATE TRIGGER guard_email_address_write BEFORE UPDATE ON public.email_import_addresses
+  FOR EACH ROW EXECUTE FUNCTION public.guard_email_address_write();
+
+-- Create or rotate an address; plaintext token returned ONCE, hash stored.
+CREATE OR REPLACE FUNCTION public.create_email_import_address(p_label TEXT)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_token TEXT; v_uid UUID := auth.uid();
+BEGIN
+  IF v_uid IS NULL THEN RAISE EXCEPTION 'Sign in first'; END IF;
+  IF p_label NOT IN ('Personal','Business') THEN RAISE EXCEPTION 'Bad label'; END IF;
+  IF NOT public.is_allowed_user() THEN RAISE EXCEPTION 'Account not invited yet'; END IF;
+  v_token := replace(gen_random_uuid()::text,'-','') || replace(gen_random_uuid()::text,'-','');
+  INSERT INTO public.email_import_addresses (user_id,label,token_hash,token_hint)
+  VALUES (v_uid,p_label,encode(sha256(v_token::bytea),'hex'),right(v_token,4))
+  ON CONFLICT (user_id,label) DO UPDATE
+    SET token_hash = EXCLUDED.token_hash, token_hint = EXCLUDED.token_hint, enabled = true;
+  RETURN v_token;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.ingest_forwarded_email(p_token TEXT, p_payload JSONB)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_addr public.email_import_addresses;
+  v_queue_id UUID; v_receipt_id UUID; v_existing UUID;
+  v_parsed JSONB := coalesce(p_payload->'parsed','{}'::jsonb);
+  v_senders TEXT[]; v_allowed BOOLEAN;
+BEGIN
+  SELECT * INTO v_addr FROM public.email_import_addresses
+   WHERE token_hash = encode(sha256(coalesce(p_token,'')::bytea),'hex') AND enabled;
+  IF v_addr.id IS NULL THEN RETURN jsonb_build_object('ok',false,'error','unknown address'); END IF;
+  -- Sender allowlist: any candidate (From, X-Forwarded-For, Resent-From)
+  -- may match, because Gmail auto-forward keeps the merchant as From.
+  IF coalesce(array_length(v_addr.sender_allowlist,1),0) > 0 THEN
+    SELECT coalesce(array_agg(lower(x)),'{}') INTO v_senders
+      FROM jsonb_array_elements_text(coalesce(p_payload->'senders','[]'::jsonb)) x;
+    v_allowed := EXISTS (
+      SELECT 1 FROM unnest(v_addr.sender_allowlist) a, unnest(v_senders) s
+       WHERE s LIKE '%' || a || '%');
+    IF NOT v_allowed THEN RETURN jsonb_build_object('ok',false,'error','sender not allowlisted'); END IF;
+  END IF;
+  -- Abuse caps per address.
+  IF (SELECT count(*) FROM public.email_import_queue
+       WHERE address_id = v_addr.id AND created_at > now() - interval '1 hour') >= 30
+     OR (SELECT count(*) FROM public.email_import_queue
+       WHERE address_id = v_addr.id AND created_at > now() - interval '1 day') >= 100 THEN
+    RETURN jsonb_build_object('ok',false,'error','rate limited');
+  END IF;
+  IF coalesce(p_payload->>'message_id','') <> '' THEN
+    SELECT id INTO v_existing FROM public.email_import_queue
+     WHERE user_id = v_addr.user_id AND message_id = p_payload->>'message_id';
+    IF v_existing IS NOT NULL THEN
+      RETURN jsonb_build_object('ok',true,'duplicate',true,'queue_id',v_existing);
+    END IF;
+  END IF;
+  INSERT INTO public.email_import_queue
+    (user_id,address_id,label,message_id,from_addr,subject,parsed,attachment)
+  VALUES (v_addr.user_id,v_addr.id,v_addr.label,
+    left(coalesce(p_payload->>'message_id',''),300),
+    left(coalesce(p_payload->>'from',''),300),
+    left(coalesce(p_payload->>'subject',''),300),
+    v_parsed, p_payload->'attachment')
+  RETURNING id INTO v_queue_id;
+  UPDATE public.email_import_addresses SET last_used_at = now() WHERE id = v_addr.id;
+  -- Auto-save only confident deterministic parses; anything else waits
+  -- in the preview queue. No AI quota is spent by the webhook.
+  IF v_addr.auto_save AND coalesce((p_payload->>'confident')::boolean,false)
+     AND coalesce((v_parsed->>'total_amount')::numeric,0) > 0 THEN
+    INSERT INTO public.receipts
+      (user_id,vendor_name,transaction_date,total_amount,tax_amount,tip_amount,
+       category,notes,raw_ocr_json)
+    VALUES (v_addr.user_id,
+      left(coalesce(nullif(v_parsed->>'vendor_name',''),'Unknown Vendor'),255),
+      coalesce(nullif(v_parsed->>'transaction_date','')::date, CURRENT_DATE),
+      (v_parsed->>'total_amount')::numeric,
+      coalesce((v_parsed->>'tax_amount')::numeric,0),
+      coalesce((v_parsed->>'tip_amount')::numeric,0),
+      coalesce(nullif(v_parsed->>'category',''),'Other'),
+      left(coalesce(v_parsed->>'notes','Forwarded email receipt'),500),
+      v_parsed || jsonb_build_object('tip_aware',true,'email_source',
+        jsonb_build_object('subject',p_payload->>'subject','from',p_payload->>'from',
+                           'message_id',p_payload->>'message_id','forwarded',true)))
+    RETURNING id INTO v_receipt_id;
+    INSERT INTO public.receipt_items (receipt_id,item_description,quantity,unit_price,total_price,category)
+    SELECT v_receipt_id, left(i->>'item_description',255),
+           coalesce((i->>'quantity')::numeric,1),
+           nullif(i->>'unit_price','')::numeric,
+           coalesce((i->>'total_price')::numeric,0), i->>'category'
+      FROM jsonb_array_elements(coalesce(v_parsed->'items','[]'::jsonb)) i
+     LIMIT 100;
+    UPDATE public.email_import_queue
+       SET status='saved', receipt_id=v_receipt_id, attachment=NULL
+     WHERE id = v_queue_id;
+    RETURN jsonb_build_object('ok',true,'saved',true,'receipt_id',v_receipt_id,'queue_id',v_queue_id);
+  END IF;
+  RETURN jsonb_build_object('ok',true,'queued',true,'queue_id',v_queue_id);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.create_email_import_address(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_email_import_address(TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.ingest_forwarded_email(TEXT, JSONB) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.ingest_forwarded_email(TEXT, JSONB) TO anon, authenticated;
+NOTIFY pgrst, 'reload schema';
