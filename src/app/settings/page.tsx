@@ -34,6 +34,7 @@ import {
   Sparkles,
   HeartPulse,
   Palette,
+  Mail,
   Wallet,
   RefreshCw,
   Loader2,
@@ -731,6 +732,38 @@ export default function SettingsPage() {
           Receipt-paper look: warm cream, deep green ink, monospace numbers. One theme for now, no dark mode yet.
         </p>
       </section>
+      <section className={`${card} mt-4`}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Mail className="h-4 w-4 text-emerald-700" /> Email receipt import
+        </h2>
+        <div className="mt-1 space-y-2 text-xs leading-relaxed text-slate-500">
+          <p>
+            On the Snap tab, upload a saved email (.eml or .msg, PDF/image attachments are read
+            too) or paste the email text. You review everything before saving, duplicates are
+            flagged, and it lands in whichever account is active, so switch to Business first
+            for business receipts.
+          </p>
+          <p>
+            <span className="font-semibold text-slate-700">Gmail:</span> open the receipt email,
+            three dots, Download message, then upload that .eml. A filter (Settings, Filters,
+            from your receipt senders, apply label Receipts) keeps them in one place to grab.
+          </p>
+          <p>
+            <span className="font-semibold text-slate-700">Apple Mail:</span> drag the email into
+            Files, or select all and copy, then paste on the Snap tab.
+          </p>
+          <p>
+            No forwarding address yet: that needs an inbound-email service (another account to
+            secure, free tiers cap volume), and Gmail auto-import needs Google OAuth approval.
+            If email volume ever justifies it, a signed webhook into this same importer is the
+            upgrade path.
+          </p>
+        </div>
+        <Link href="/upload" className={rowBtn}>
+          <Mail className="h-4 w-4" /> Import an email receipt
+        </Link>
+      </section>
+
     </main>
   );
 }

@@ -12,6 +12,7 @@ import type { Receipt } from '@/lib/types';
 import TagInput from '@/components/TagInput';
 import CollectionPicker from '@/components/CollectionPicker';
 import { fetchCollections, type Collection } from '@/lib/collections';
+import { listSavedAccounts } from '@/lib/accounts';
 import {
   Camera,
   Upload,
@@ -28,6 +29,7 @@ import {
   Tag,
   FileText,
   Clipboard,
+  Mail,
 } from 'lucide-react';
 
 export default function UploadPage() {
@@ -61,6 +63,17 @@ export default function UploadPage() {
   const [existingReceipts, setExistingReceipts] = useState<Receipt[]>([]);
   const [imageHash, setImageHash] = useState<string | null>(null);
   const [duplicateAck, setDuplicateAck] = useState(false);
+  const [emailText, setEmailText] = useState('');
+  const [emailSource, setEmailSource] = useState<any>(null);
+  const [activeAccountLabel, setActiveAccountLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      const acct = listSavedAccounts().find((a) => a.userId === data.user?.id);
+      setActiveAccountLabel(acct?.label || null);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Core file processor (handles compression, preview, and OCR trigger)
   const processFile = async (file: File) => {
@@ -69,6 +82,7 @@ export default function UploadPage() {
     setAiSummary(null);
     setOriginalSize(file.size);
     setDuplicateAck(false);
+    setEmailSource(null);
     hashFile(file).then(setImageHash);
 
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
@@ -218,6 +232,65 @@ export default function UploadPage() {
     }
   };
 
+
+  // Email import: .eml/.msg file or pasted email text. Server parses
+  // deterministically first, Gemini only if total/vendor missing.
+  const runEmailImport = async (payload: any, hashSource: File | string) => {
+    setErrorMessage(null);
+    setParsedData(null);
+    setAiSummary(null);
+    setDuplicateAck(false);
+    setProcessingStage('Reading email receipt...');
+    try {
+      if (typeof hashSource === 'string') {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(hashSource));
+        setImageHash([...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join(''));
+      } else {
+        hashFile(hashSource).then(setImageHash);
+      }
+      const { res: response, json: result } = await postJson('/api/ai/email-import', payload);
+      if (!response.ok || !result.success) {
+        if (response.status === 401) { router.push('/login'); return; }
+        throw new Error(result.error || 'Failed to import email.');
+      }
+      setParsedData(result.data);
+      setEmailSource({ ...result.source, method: result.method });
+      if (result.warning) setErrorMessage(result.warning);
+      if (result.data?.summary) setAiSummary(result.data.summary);
+      if (result.attachment?.base64) {
+        const bytes = Uint8Array.from(atob(result.attachment.base64), (c) => c.charCodeAt(0));
+        const attFile = new File([bytes], result.attachment.name || 'email-receipt.pdf', { type: result.attachment.mimeType });
+        setSelectedFile(attFile);
+        setOriginalSize(attFile.size);
+        setCompressedSize(attFile.size);
+        setImagePreviewUrl(result.attachment.mimeType.startsWith('image/') ? URL.createObjectURL(attFile) : null);
+      } else {
+        setSelectedFile(null);
+        setImagePreviewUrl(null);
+      }
+      supabase.from('receipts').select('*').order('transaction_date', { ascending: false }).limit(500)
+        .then(({ data }) => setExistingReceipts((data as Receipt[]) || []));
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Email import failed.');
+    } finally {
+      setProcessingStage(null);
+    }
+  };
+
+  const handleEmailFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) { setErrorMessage('Email file is too large (under 3 MB).'); return; }
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    await runEmailImport({ kind: 'file', filename: file.name, fileBase64: base64 }, file);
+  };
+
   // Run AI item decoding to expand cryptic register descriptions
   const handleClarifyItems = async () => {
     if (!parsedData || !parsedData.items || parsedData.items.length === 0) return;
@@ -346,7 +419,7 @@ export default function UploadPage() {
       setErrorMessage('This looks like a duplicate of a receipt you already saved. Review it below, then tap Save anyway if it is a separate purchase.');
       return;
     }
-    if (!parsedData || !selectedFile) return;
+    if (!parsedData) return;
     setIsSaving(true);
     setErrorMessage(null);
 
@@ -357,21 +430,22 @@ export default function UploadPage() {
         return;
       }
 
-      const isPdf = selectedFile.type === 'application/pdf' || selectedFile.name.toLowerCase().endsWith('.pdf');
-      const fileExt = isPdf ? 'pdf' : 'jpg';
-
-      // 1. Upload compressed image or PDF to Supabase Storage: receipts/{userId}/{timestamp}_receipt.{ext}
-      const fileName = `${user.id}/${Date.now()}_receipt.${fileExt}`;
-      const { error: uploadError } = await supabase.storage
-        .from('receipts')
-        .upload(fileName, selectedFile, {
-          contentType: isPdf ? 'application/pdf' : (selectedFile.type || 'image/jpeg'),
-          upsert: false,
-        });
-
-      if (uploadError) {
-        console.warn('Image upload error:', uploadError.message);
-        // Continue even if image bucket fails, but record error if needed
+      // Email imports may have no document; save data-only then.
+      let fileName: string | null = null;
+      if (selectedFile) {
+        const isPdf = selectedFile.type === 'application/pdf' || selectedFile.name.toLowerCase().endsWith('.pdf');
+        const fileExt = isPdf ? 'pdf' : 'jpg';
+        fileName = `${user.id}/${Date.now()}_receipt.${fileExt}`;
+        const { error: uploadError } = await supabase.storage
+          .from('receipts')
+          .upload(fileName, selectedFile, {
+            contentType: isPdf ? 'application/pdf' : (selectedFile.type || 'image/jpeg'),
+            upsert: false,
+          });
+        if (uploadError) {
+          console.warn('Image upload error:', uploadError.message);
+          fileName = null;
+        }
       }
 
       // 2. Insert into receipts table
@@ -394,6 +468,7 @@ export default function UploadPage() {
           raw_ocr_json: {
             ...parsedData,
             image_hash: imageHash,
+            ...(emailSource ? { email_source: emailSource } : {}),
             tip_aware: true,
             tip_aware_at: new Date().toISOString(),
             // Auto-decoded at OCR time (or via Clarify): stamp it so
@@ -519,6 +594,41 @@ export default function UploadPage() {
         </div>
       )}
 
+
+      {/* Email import */}
+      {!parsedData && !processingStage && (
+        <div className="mt-4 p-5 bg-white rounded-3xl border border-slate-200 shadow-sm">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <Mail className="w-4 h-4 text-emerald-700" /> Import from email
+          </h3>
+          <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+            Upload a saved email (.eml or .msg, PDF/image attachments included) or paste the
+            email text. Saves to your active account{activeAccountLabel ? ` (${activeAccountLabel})` : ''};
+            switch accounts in the header first for business receipts. In Gmail: open the email,
+            three dots, Download message. In Apple Mail: drag the email to Files, or copy its text.
+          </p>
+          <input id="email-file-input" type="file" accept=".eml,.msg,message/rfc822" className="sr-only" onChange={handleEmailFile} />
+          <label htmlFor="email-file-input" className="mt-3 w-full sm:w-auto cursor-pointer inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-semibold rounded-xl border border-slate-200 transition active:scale-95">
+            <Upload className="w-4 h-4" /> <span>Upload .eml / .msg</span>
+          </label>
+          <textarea
+            value={emailText}
+            onChange={(e) => setEmailText(e.target.value)}
+            rows={4}
+            placeholder="Or paste the receipt email text here..."
+            className="mt-3 w-full px-3 py-2 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+          />
+          <button
+            type="button"
+            disabled={emailText.trim().length < 20}
+            onClick={() => runEmailImport({ kind: 'text', text: emailText }, emailText)}
+            className="mt-2 w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-xl shadow transition disabled:opacity-50"
+          >
+            Import pasted email
+          </button>
+        </div>
+      )}
+
       {/* Processing Animation */}
       {processingStage && (
         <div className="p-12 bg-white rounded-3xl border border-slate-200 shadow-sm text-center">
@@ -576,6 +686,16 @@ export default function UploadPage() {
               Re-scan
             </button>
           </div>
+
+          {emailSource && (
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-600">
+              <span className="font-bold text-slate-800">From email</span>
+              {emailSource.subject ? `: ${emailSource.subject}` : ''}
+              {emailSource.from ? ` · ${emailSource.from}` : ''}
+              {emailSource.attachment_names?.length ? ` · attachments: ${emailSource.attachment_names.join(', ')}` : ''}
+              {activeAccountLabel ? ` · saving to ${activeAccountLabel}` : ''}
+            </div>
+          )}
 
           {/* Receipt File Preview (Image or PDF) */}
           {selectedFile && (
