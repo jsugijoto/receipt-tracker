@@ -28,8 +28,8 @@ export default function Navbar() {
             href="/"
             className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/'
-                ? 'bg-slate-100 text-slate-900'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-emerald-700 text-white font-semibold shadow-sm ring-1 ring-emerald-900/40'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <LayoutDashboard className="w-4 h-4" />
@@ -40,8 +40,8 @@ export default function Navbar() {
             href="/analytics"
             className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/analytics'
-                ? 'bg-slate-100 text-slate-900'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-emerald-700 text-white font-semibold shadow-sm ring-1 ring-emerald-900/40'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <BarChart2 className="w-4 h-4" />
@@ -52,8 +52,8 @@ export default function Navbar() {
             href="/purchases"
             className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/purchases'
-                ? 'bg-slate-100 text-slate-900'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-emerald-700 text-white font-semibold shadow-sm ring-1 ring-emerald-900/40'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <ShoppingBag className="w-4 h-4" />
@@ -64,8 +64,8 @@ export default function Navbar() {
             href="/ask"
             className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/ask'
-                ? 'bg-slate-100 text-slate-900'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-emerald-700 text-white font-semibold shadow-sm ring-1 ring-emerald-900/40'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <MessageCircle className="w-4 h-4" />
@@ -76,8 +76,8 @@ export default function Navbar() {
             href="/settings"
             className={`flex items-center gap-1.5 px-3 py-2.5 min-h-11 rounded-lg text-sm font-medium transition ${
               pathname === '/settings'
-                ? 'bg-slate-100 text-slate-900'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-emerald-700 text-white font-semibold shadow-sm ring-1 ring-emerald-900/40'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <Settings className="w-4 h-4" />
@@ -131,11 +131,12 @@ export default function Navbar() {
                 key={href}
                 href={href}
                 aria-label={label}
+                aria-current={pathname === href ? 'page' : undefined}
                 className="flex items-center justify-center"
               >
                 <span
                   className={`flex h-12 w-12 items-center justify-center rounded-full text-white shadow-md transition ${
-                    pathname === href ? 'bg-emerald-700' : 'bg-emerald-600 active:bg-emerald-700'
+                    pathname === href ? 'bg-emerald-800 ring-2 ring-emerald-900 ring-offset-2 ring-offset-[#faf6ec]' : 'bg-emerald-600 active:bg-emerald-700'
                   }`}
                 >
                   <Icon className="w-5 h-5" />
@@ -146,10 +147,11 @@ export default function Navbar() {
                 key={href}
                 href={href}
                 aria-label={label}
+                aria-current={pathname === href ? 'page' : undefined}
                 className={`flex flex-col items-center rounded-full py-1.5 text-[11px] leading-[14px] font-medium transition ${
                   pathname === href
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : 'text-slate-500 active:text-slate-900'
+                    ? 'bg-emerald-700 text-white font-semibold shadow-sm ring-1 ring-emerald-900/50'
+                    : 'text-slate-600 active:text-slate-900 active:bg-slate-100'
                 }`}
               >
                 <Icon className="w-5 h-5" />
